@@ -106,6 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # is addressed by path only: Home Assistant prefixes its public URL.
     hls = VD1HlsManager(hass, stream, f"/api/imou_vd1_local/{token}")
     hass.http.register_view(VD1HlsView(token, hls))
+    entry.async_on_unload(hls.async_start_reaper())
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = VD1Runtime(
         cloud=cloud,

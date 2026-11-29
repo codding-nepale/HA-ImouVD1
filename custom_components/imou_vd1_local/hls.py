@@ -27,11 +27,13 @@ import secrets
 import shutil
 import tempfile
 import time
+from datetime import timedelta
 from pathlib import Path
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import PROBE_ANALYZEDURATION, PROBE_SIZE
 from .local_stream import VD1Stream
@@ -43,6 +45,12 @@ PLAYLIST = "index.m3u8"
 # it rather than waking the peephole all over again.
 SESSION_IDLE = 60.0
 SESSION_MAX_AGE = 3600.0
+# One viewing at a time, plus room for a reconnect overlapping the one it
+# replaces. Each session is an ffmpeg, and each keeps the peephole awake.
+MAX_SESSIONS = 2
+# Sessions must retire on their own: an abandoned one would otherwise hold
+# its encoder, and the device's battery, until something else opened.
+REAP_INTERVAL = timedelta(seconds=30)
 # Only ever these names, only ever inside the session's own directory.
 SAFE_NAME = re.compile(r"^[a-z0-9_]+\.(ts|m3u8)$")
 
@@ -92,6 +100,10 @@ class VD1HlsSession:
         return (now - self._seen > SESSION_IDLE) or (
             now - self._born > SESSION_MAX_AGE
         )
+
+    @property
+    def born(self) -> float:
+        return self._born
 
     def touch(self) -> None:
         self._seen = time.monotonic()
@@ -169,16 +181,36 @@ class VD1HlsManager:
         self._base = base_url
         self._sessions: dict[str, VD1HlsSession] = {}
 
+    def async_start_reaper(self):
+        """Retire idle sessions on a timer; returns the unsubscribe hook."""
+        return async_track_time_interval(self._hass, self._async_tick, REAP_INTERVAL)
+
+    async def _async_tick(self, _now) -> None:
+        await self.async_reap()
+
     async def async_open(self) -> str:
         """Start a session and return the path to its playlist."""
         await self.async_reap()
+        while len(self._sessions) >= MAX_SESSIONS:
+            oldest = min(self._sessions.values(), key=lambda item: item.born)
+            self._sessions.pop(oldest.id, None)
+            _LOGGER.debug("VD1: retiring the oldest HLS session to stay under cap")
+            await oldest.async_stop()
         session = VD1HlsSession(self._stream)
         await session.async_start()
         self._sessions[session.id] = session
         return f"{self._base}/hls/{session.id}/{PLAYLIST}"
 
-    def get(self, session_id: str) -> VD1HlsSession | None:
-        return self._sessions.get(session_id)
+    async def async_get(self, session_id: str) -> VD1HlsSession | None:
+        """The live session, stopping it instead if its time is up."""
+        session = self._sessions.get(session_id)
+        if session is None:
+            return None
+        if session.expired:
+            self._sessions.pop(session_id, None)
+            await session.async_stop()
+            return None
+        return session
 
     async def async_reap(self) -> None:
         for session_id, session in list(self._sessions.items()):
@@ -221,8 +253,8 @@ class VD1HlsView(HomeAssistantView):
             token.encode("utf-8", "ignore"), self._token.encode()
         ):
             raise web.HTTPNotFound
-        live = self._manager.get(session)
-        if live is None or live.expired:
+        live = await self._manager.async_get(session)
+        if live is None:
             raise web.HTTPNotFound
         path = live.file(filename)
         if path is None:
