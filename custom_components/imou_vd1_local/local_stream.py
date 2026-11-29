@@ -267,6 +267,11 @@ class VD1Stream:
             result = self._loop.create_future()
             self._prewarm_result = result
             self._prewarm = self._loop.create_task(self._prewarm_run(result, grace))
+        if timeout <= 0:
+            # Caller cannot wait at all: the warm-up is launched, that is the
+            # whole point. Used on the assistant path, where every second
+            # before the answer is a second the device may give up on.
+            return False
         try:
             # shield(): a timeout here must not kill the warm-up, so that a
             # retry a few seconds later finds the pipeline already up.
