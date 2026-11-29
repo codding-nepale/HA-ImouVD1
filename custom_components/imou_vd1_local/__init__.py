@@ -27,6 +27,7 @@ from .const import (
     RESOLUTIONS,
 )
 from .coordinator import VD1Coordinator
+from .hls import VD1HlsManager, VD1HlsView
 from .local_stream import VD1Stream
 
 _LOGGER = logging.getLogger(__name__)
@@ -48,6 +49,7 @@ class VD1Runtime:
     stream: VD1Stream
     stream_url: str
     assistant_url: str
+    hls: VD1HlsManager
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -100,6 +102,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(VD1AssistantStreamView(token, stream))
     port = hass.http.server_port or 8123
     base = f"http://127.0.0.1:{port}/api/imou_vd1_local/{token}"
+    # Voice assistants fetch their segments from the internet, so this one
+    # is addressed by path only: Home Assistant prefixes its public URL.
+    hls = VD1HlsManager(hass, stream, f"/api/imou_vd1_local/{token}")
+    hass.http.register_view(VD1HlsView(token, hls))
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = VD1Runtime(
         cloud=cloud,
@@ -107,6 +113,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         stream=stream,
         stream_url=base,
         assistant_url=f"{base}/assistant",
+        hls=hls,
     )
 
     # Evenements (sonnette, mouvement) via webhook push.
@@ -123,6 +130,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         runtime: VD1Runtime = hass.data[DOMAIN].pop(entry.entry_id)
+        await runtime.hls.async_shutdown()
         await runtime.stream.async_shutdown()
         await runtime.cloud.async_close()
     return unloaded

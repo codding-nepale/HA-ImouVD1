@@ -82,6 +82,90 @@ def _is_local_caller(request: web.Request) -> bool:
     return addr.is_loopback or addr.is_private or addr.is_link_local
 
 
+_FILLER_CACHE: bytes | None = None
+
+
+async def async_filler() -> bytes:
+    """The holding picture, encoded once and kept for every later viewer."""
+    global _FILLER_CACHE  # noqa: PLW0603 - one process-wide clip, built lazily
+    if _FILLER_CACHE is None:
+        proc = await asyncio.create_subprocess_exec(
+            *FILLER_ARGS,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        data, _ = await proc.communicate()
+        _FILLER_CACHE = data or b""
+        _LOGGER.debug("VD1: holding picture ready (%d bytes)", len(_FILLER_CACHE))
+    return _FILLER_CACHE
+
+
+async def async_feed(stream: VD1Stream, proc: asyncio.subprocess.Process) -> None:
+    """Hold an encoder fed: the waiting picture first, then live video.
+
+    Without this an encoder stays silent through the cold start — eight
+    seconds to wake the peephole, then the local connection and the probes —
+    and every reader gives up long before the first frame. Here it has
+    pictures from the first second, so the stream is negotiable immediately
+    and simply turns into the real view.
+    """
+    assert proc.stdin is not None
+    # Bounded, and dropping the oldest when full, exactly as the fan-out
+    # does. An unbounded queue here would quietly undo that cap: a slow
+    # encoder would let this grow at the bitrate of the stream, with nothing
+    # to stop it.
+    queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_MAX)
+
+    def offer(item: bytes | None) -> None:
+        if queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()  # drop oldest, stay live
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(item)
+
+    async def pull() -> None:
+        try:
+            async for chunk in stream.subscribe():
+                offer(chunk)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("VD1: encoder source ended: %s", exc)
+        finally:
+            offer(None)
+
+    puller = asyncio.get_running_loop().create_task(pull())
+    try:
+        filler = await async_filler()
+        # MPEG-TS packets are 188 bytes; never split one. Roughly half a
+        # second of the holding picture per turn keeps it near real time.
+        step = max(188, (len(filler) // (int(FILLER_SECONDS) * 2) // 188) * 188)
+        sent = 0
+        chunk: bytes | None = None
+        while True:
+            try:
+                chunk = await asyncio.wait_for(queue.get(), timeout=0.5)
+                break
+            except asyncio.TimeoutError:
+                if sent < len(filler):
+                    proc.stdin.write(filler[sent : sent + step])
+                    await proc.stdin.drain()
+                    sent += step
+        _LOGGER.debug("VD1: live pictures reached the encoder")
+        while chunk is not None:
+            proc.stdin.write(chunk)
+            await proc.stdin.drain()
+            chunk = await queue.get()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("VD1: encoder feed ended: %s", exc)
+    finally:
+        puller.cancel()
+        with contextlib.suppress(Exception):
+            proc.stdin.close()
+
+
 class VD1StreamView(HomeAssistantView):
     """Streams MPEG-TS from one VD1 pipeline."""
 
@@ -157,7 +241,6 @@ class VD1AssistantStreamView(HomeAssistantView):
     def __init__(self, token: str, stream: VD1Stream) -> None:
         self._stream = stream
         self._encoders = 0
-        self._filler_ts: bytes | None = None
         self.url = f"/api/imou_vd1_local/{token}/assistant"
         self.name = f"api:imou_vd1_local:{token}:assistant"
 
@@ -185,7 +268,7 @@ class VD1AssistantStreamView(HomeAssistantView):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        feeder = asyncio.get_running_loop().create_task(self._feed(proc))
+        feeder = asyncio.get_running_loop().create_task(async_feed(self._stream, proc))
         response: web.StreamResponse | None = None
         try:
             assert proc.stdout is not None
@@ -221,80 +304,4 @@ class VD1AssistantStreamView(HomeAssistantView):
             raise web.HTTPServiceUnavailable(text="VD1 assistant stream unavailable")
         return response
 
-    async def _filler(self) -> bytes:
-        """The holding picture, encoded once and kept for later viewers."""
-        if self._filler_ts is None:
-            proc = await asyncio.create_subprocess_exec(
-                *FILLER_ARGS,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            data, _ = await proc.communicate()
-            self._filler_ts = data or b""
-            _LOGGER.debug("VD1: holding picture ready (%d bytes)", len(self._filler_ts))
-        return self._filler_ts
 
-    async def _feed(self, proc: asyncio.subprocess.Process) -> None:
-        """Hold the encoder fed: the waiting picture first, then live video.
-
-        Without this the endpoint stays silent through the cold start — eight
-        seconds to wake the peephole, then the local connection and the
-        probes — and both readers give up long before the first frame. Here
-        the encoder has pictures from the first second, so the stream is
-        negotiable immediately and simply turns into the real view.
-        """
-        assert proc.stdin is not None
-        # Bounded, and dropping the oldest when full, exactly as the fan-out
-        # does. An unbounded queue here would quietly undo that cap: a slow
-        # encoder would let this grow at the bitrate of the stream, with
-        # nothing to stop it.
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_MAX)
-
-        def offer(item: bytes | None) -> None:
-            if queue.full():
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    queue.get_nowait()  # drop oldest, stay live
-            with contextlib.suppress(asyncio.QueueFull):
-                queue.put_nowait(item)
-
-        async def pull() -> None:
-            try:
-                async for chunk in self._stream.subscribe():
-                    offer(chunk)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                _LOGGER.debug("VD1: assistant source ended: %s", exc)
-            finally:
-                offer(None)
-
-        puller = asyncio.get_running_loop().create_task(pull())
-        try:
-            filler = await self._filler()
-            # MPEG-TS packets are 188 bytes; never split one. Roughly half a
-            # second of the holding picture per turn keeps it near real time.
-            step = max(188, (len(filler) // (int(FILLER_SECONDS) * 2) // 188) * 188)
-            sent = 0
-            chunk: bytes | None = None
-            while True:
-                try:
-                    chunk = await asyncio.wait_for(queue.get(), timeout=0.5)
-                    break
-                except asyncio.TimeoutError:
-                    if sent < len(filler):
-                        proc.stdin.write(filler[sent : sent + step])
-                        await proc.stdin.drain()
-                        sent += step
-            _LOGGER.debug("VD1: live pictures reached the assistant encoder")
-            while chunk is not None:
-                proc.stdin.write(chunk)
-                await proc.stdin.drain()
-                chunk = await queue.get()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.debug("VD1: assistant feed ended: %s", exc)
-        finally:
-            puller.cancel()
-            with contextlib.suppress(Exception):
-                proc.stdin.close()

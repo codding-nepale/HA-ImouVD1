@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from datetime import timedelta
@@ -292,6 +293,34 @@ class VD1AssistantCamera(VD1Camera):
     ) -> bytes | None:
         return await self._primary.async_camera_image(width, height)
 
+    async def async_refresh_providers(self, **kwargs: Any) -> None:
+        """Keep this entity on HLS by never attaching a WebRTC provider.
+
+        Home Assistant advertises WebRTC to Alexa whenever a provider such
+        as the bundled go2rtc can read the source, and an Echo Show then
+        prefers it. But WebRTC media is DTLS-SRTP over UDP: it never travels
+        through an HTTP tunnel, and go2rtc could only offer Alexa private
+        addresses plus a STUN reflection the router refuses. Negotiation
+        succeeded in 1.6 s and nothing ever connected.
+
+        Without a provider, StreamType.WEB_RTC drops out of this entity's
+        capabilities and Alexa falls back to HLS, which reaches us over the
+        very tunnel that already carries its directives. The main camera is
+        untouched and keeps WebRTC for the Home Assistant interface, where
+        the media stays on the local network.
+        """
+
+    async def async_create_stream(self):
+        """Hand out our own MPEG-TS playlist instead of Home Assistant's.
+
+        Home Assistant's HLS is fragmented MP4 — `init.mp4` and `.m4s` — and
+        an Echo Show will not play it, as it showed by fetching the playlist
+        and then reporting the view unavailable. The camera helper only asks
+        a stream for `add_provider`, `start` and `endpoint_url`, so a small
+        stand-in is enough to point Alexa at MPEG-TS instead.
+        """
+        return _AssistantStream(self._runtime)
+
     async def stream_source(self) -> str | None:
         # Never make an assistant wait. Its directive has a budget of a few
         # seconds; blocking through a cold start the way the main camera
@@ -304,3 +333,29 @@ class VD1AssistantCamera(VD1Camera):
         ):
             _LOGGER.debug("VD1: assistant served a stream that is still warming up")
         return self._runtime.assistant_url
+
+
+class _AssistantStream:
+    """Stand-in for a Home Assistant Stream, serving our own HLS.
+
+    Only the handful of methods `camera.helper.async_stream_endpoint_url`
+    touches: it adds a provider, starts the stream, and asks for its URL.
+    """
+
+    def __init__(self, runtime: VD1Runtime) -> None:
+        self._runtime = runtime
+        self._url: str | None = None
+
+    def add_provider(self, fmt: str, timeout: int | None = None) -> None:
+        """Nothing to add: this stream only ever speaks HLS."""
+
+    async def start(self) -> None:
+        self._url = await self._runtime.hls.async_open()
+
+    async def stop(self) -> None:
+        """Sessions retire by themselves once nobody fetches them."""
+
+    def endpoint_url(self, fmt: str) -> str:
+        if self._url is None:
+            raise HomeAssistantError("VD1 assistant stream was not started")
+        return self._url
