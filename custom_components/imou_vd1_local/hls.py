@@ -45,13 +45,11 @@ PLAYLIST = "index.m3u8"
 # it rather than waking the peephole all over again.
 SESSION_IDLE = 60.0
 SESSION_MAX_AGE = 3600.0
-# A voice assistant allows its skill about eight seconds to answer a
-# directive, and the Lambda in front of it is often set far tighter. So
-# barely wait before handing out the URL...
-READY_TIMEOUT = 2.0
-# ...and wait here instead, inside the request for the playlist, where a
-# player is happy to sit on an open connection but gives up for good on a
-# 404.
+# Answering the directive must cost nothing: Cloudflare recorded the skill
+# hanging up on Home Assistant mid-answer ("499 Client Closed Request"),
+# and a directive cut short is a URL the assistant never receives. All the
+# waiting happens in the request for the playlist instead, where a player
+# is happy to sit on an open connection but gives up for good on a 404.
 PLAYLIST_WAIT = 12.0
 # One viewing at a time, plus room for a reconnect overlapping the one it
 # replaces. Each session is an ffmpeg, and each keeps the peephole awake.
@@ -146,7 +144,7 @@ class VD1HlsSession:
         loop.create_task(self._log())
         _LOGGER.debug("VD1: HLS session started")
 
-    async def async_wait_ready(self, timeout: float = READY_TIMEOUT) -> bool:
+    async def async_wait_ready(self, timeout: float = PLAYLIST_WAIT) -> bool:
         """Wait for the playlist to exist, so the first fetch cannot 404.
 
         ffmpeg needs a few seconds to cut its first segment and write the
@@ -241,7 +239,6 @@ class VD1HlsManager:
         session = VD1HlsSession(self._stream)
         await session.async_start()
         self._sessions[session.id] = session
-        await session.async_wait_ready()
         return f"{self._base}/hls/{session.id}/{PLAYLIST}"
 
     async def async_get(self, session_id: str) -> VD1HlsSession | None:
