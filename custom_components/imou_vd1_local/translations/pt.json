@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (local)",
+        "description": "Introduza as suas credenciais Imou Open Platform. A integração encontra o VD1, obtém a palavra-passe local e configura-o automaticamente.",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "Centro de dados"
+        }
+      },
+      "device": {
+        "title": "Selecione o seu VD1",
+        "description": "Escolha o olho mágico. O IP local é preenchido se conhecido.",
+        "data": {
+          "device_id": "Dispositivo",
+          "host": "Endereço IP local"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "App ID ou App Secret inválidos.",
+      "cannot_connect": "Não é possível contactar a nuvem Imou.",
+      "quota": "Quota da API Imou esgotada. Verifique Os meus recursos na consola.",
+      "no_vd1": "Nenhum VD1 encontrado nesta conta."
+    },
+    "abort": {
+      "already_configured": "Este VD1 já está configurado."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opções Imou VD1",
+        "data": {
+          "cooldown_seconds": "Atraso de tolerância antes de suspender (segundos)",
+          "max_wakes_per_hour": "Máximo de ativações por hora"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Estado"
+      },
+      "wakes_last_hour": {
+        "name": "Ativações (última hora)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Movimento"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Campainha"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Ativar agora"
+      }
+    }
+  }
+}

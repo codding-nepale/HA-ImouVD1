@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (local)",
+        "description": "Enter your Imou Open Platform credentials. The integration finds your VD1, retrieves its local password, and configures it automatically.",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "Data center"
+        }
+      },
+      "device": {
+        "title": "Select your VD1",
+        "description": "Pick the door viewer. The local IP is pre-filled when known.",
+        "data": {
+          "device_id": "Device",
+          "host": "Local IP address"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid App ID or App Secret.",
+      "cannot_connect": "Cannot reach the Imou cloud.",
+      "quota": "Imou API quota exhausted. Check My Resources in the console.",
+      "no_vd1": "No VD1 found on this account."
+    },
+    "abort": {
+      "already_configured": "This VD1 is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Imou VD1 options",
+        "data": {
+          "cooldown_seconds": "Grace delay before sleep (seconds)",
+          "max_wakes_per_hour": "Maximum wake-ups per hour"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status"
+      },
+      "wakes_last_hour": {
+        "name": "Wake-ups (last hour)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Motion"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Doorbell"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Wake now"
+      }
+    }
+  }
+}

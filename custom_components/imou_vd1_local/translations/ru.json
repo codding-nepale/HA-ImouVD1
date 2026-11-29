@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (локально)",
+        "description": "Введите учётные данные Imou Open Platform. Интеграция найдёт ваш VD1, получит локальный пароль и настроит его автоматически.",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "Центр обработки данных"
+        }
+      },
+      "device": {
+        "title": "Выберите VD1",
+        "description": "Выберите дверной глазок. Локальный IP заполнен, если известен.",
+        "data": {
+          "device_id": "Устройство",
+          "host": "Локальный IP-адрес"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Неверный App ID или App Secret.",
+      "cannot_connect": "Не удаётся подключиться к облаку Imou.",
+      "quota": "Квота API Imou исчерпана. Проверьте «Мои ресурсы» в консоли.",
+      "no_vd1": "VD1 не найден в этой учётной записи."
+    },
+    "abort": {
+      "already_configured": "Этот VD1 уже настроен."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Параметры Imou VD1",
+        "data": {
+          "cooldown_seconds": "Задержка перед переходом в сон (секунды)",
+          "max_wakes_per_hour": "Максимум пробуждений в час"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Состояние"
+      },
+      "wakes_last_hour": {
+        "name": "Пробуждения (за последний час)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Движение"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Дверной звонок"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Разбудить сейчас"
+      }
+    }
+  }
+}

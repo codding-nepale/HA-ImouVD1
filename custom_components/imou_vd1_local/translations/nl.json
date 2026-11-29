@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (lokaal)",
+        "description": "Voer uw Imou Open Platform-gegevens in. De integratie vindt uw VD1, haalt het lokale wachtwoord op en configureert het automatisch.",
+        "data": {
+          "app_id": "App-ID",
+          "app_secret": "App-secret",
+          "region": "Datacenter"
+        }
+      },
+      "device": {
+        "title": "Selecteer uw VD1",
+        "description": "Kies de deurspion. Het lokale IP is vooraf ingevuld indien bekend.",
+        "data": {
+          "device_id": "Apparaat",
+          "host": "Lokaal IP-adres"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Ongeldige app-ID of app-secret.",
+      "cannot_connect": "Kan de Imou-cloud niet bereiken.",
+      "quota": "Imou API-quota uitgeput. Controleer Mijn bronnen in de console.",
+      "no_vd1": "Geen VD1 gevonden op dit account."
+    },
+    "abort": {
+      "already_configured": "Deze VD1 is al geconfigureerd."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Imou VD1-opties",
+        "data": {
+          "cooldown_seconds": "Respijttijd voor slaapstand (seconden)",
+          "max_wakes_per_hour": "Maximaal aantal ontwaakmomenten per uur"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status"
+      },
+      "wakes_last_hour": {
+        "name": "Ontwaakmomenten (laatste uur)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Beweging"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Deurbel"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Nu wekken"
+      }
+    }
+  }
+}

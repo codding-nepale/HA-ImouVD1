@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1（本地）",
+        "description": "输入您的 Imou 开放平台凭据。集成将找到您的 VD1，获取其本地密码并自动配置。",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "数据中心"
+        }
+      },
+      "device": {
+        "title": "选择您的 VD1",
+        "description": "选择门镜。若已知，本地 IP 会自动填充。",
+        "data": {
+          "device_id": "设备",
+          "host": "本地 IP 地址"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "App ID 或 App Secret 无效。",
+      "cannot_connect": "无法连接 Imou 云。",
+      "quota": "Imou API 配额已用尽。请在控制台查看“我的资源”。",
+      "no_vd1": "此账户下未找到 VD1。"
+    },
+    "abort": {
+      "already_configured": "此 VD1 已配置。"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Imou VD1 选项",
+        "data": {
+          "cooldown_seconds": "进入休眠前的宽限时间（秒）",
+          "max_wakes_per_hour": "每小时最大唤醒次数"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "状态"
+      },
+      "wakes_last_hour": {
+        "name": "唤醒次数（最近一小时）"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "移动"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "门铃"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "立即唤醒"
+      }
+    }
+  }
+}

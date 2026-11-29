@@ -1,0 +1,124 @@
+"""Intégration Imou VD1 (local) : live local, réveil/veille via le cloud."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+
+from .api import ImouCloud
+from .const import (
+    CLOUD_HOSTS,
+    CONF_APP_ID,
+    CONF_APP_SECRET,
+    CONF_COOLDOWN,
+    CONF_MAX_WAKES_PER_HOUR,
+    CONF_RESOLUTION,
+    CONF_VIDEO_CODEC,
+    DEFAULT_COOLDOWN,
+    DEFAULT_MAX_WAKES_PER_HOUR,
+    DEFAULT_RESOLUTION,
+    DEFAULT_VIDEO_CODEC,
+    DOMAIN,
+    RESOLUTIONS,
+)
+from .coordinator import VD1Coordinator
+from .local_stream import VD1Stream
+
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [
+    Platform.CAMERA,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SELECT,
+    Platform.SWITCH,
+]
+
+
+@dataclass
+class VD1Runtime:
+    cloud: ImouCloud
+    coordinator: VD1Coordinator
+    stream: VD1Stream
+    stream_url: str
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    region = entry.data.get("region", next(iter(CLOUD_HOSTS)))
+    host = CLOUD_HOSTS.get(region, next(iter(CLOUD_HOSTS.values())))
+    cloud = ImouCloud(
+        entry.data[CONF_APP_ID], entry.data[CONF_APP_SECRET], host
+    )
+
+    max_wakes = entry.options.get(CONF_MAX_WAKES_PER_HOUR, DEFAULT_MAX_WAKES_PER_HOUR)
+    coordinator = VD1Coordinator(hass, entry, cloud, max_wakes_per_hour=max_wakes)
+    await coordinator.async_config_entry_first_refresh()
+
+    cooldown = entry.options.get(CONF_COOLDOWN, DEFAULT_COOLDOWN)
+    async def _tls_off() -> None:
+        await cloud.async_set_tls(coordinator.device_id, enabled=False)
+
+    async def _on_stopped() -> None:
+        # The device sleeps shortly after the stream stops; refresh the state
+        # so the status returns to "sleep".
+        await asyncio.sleep(40)
+        await coordinator.async_request_refresh()
+
+    codec = entry.options.get(CONF_VIDEO_CODEC, DEFAULT_VIDEO_CODEC)
+    resolution = entry.options.get(CONF_RESOLUTION, DEFAULT_RESOLUTION)
+    scale = RESOLUTIONS.get(resolution, RESOLUTIONS[DEFAULT_RESOLUTION])
+    stream = VD1Stream(
+        hass.loop,
+        host_getter=coordinator.async_host,
+        password_getter=coordinator.async_password,
+        waker=coordinator.async_wake,
+        is_sleeping=coordinator.async_is_sleeping,
+        cooldown=cooldown,
+        wake_gate=coordinator.wake_gate,
+        tls_off=_tls_off,
+        on_stopped=_on_stopped,
+        codec=codec,
+        scale=scale,
+    )
+
+    # HTTP view that serves the MPEG-TS stream; go2rtc / HA's stream read it.
+    import secrets
+
+    from .http_view import VD1StreamView
+
+    token = secrets.token_urlsafe(24)
+    hass.http.register_view(VD1StreamView(token, stream))
+    port = hass.http.server_port or 8123
+    stream_url = f"http://127.0.0.1:{port}/api/imou_vd1_local/{token}"
+
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = VD1Runtime(
+        cloud=cloud, coordinator=coordinator, stream=stream, stream_url=stream_url
+    )
+
+    # Evenements (sonnette, mouvement) via webhook push.
+    from .push import async_register_push
+
+    await async_register_push(hass, entry, cloud, coordinator.device_id)
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        runtime: VD1Runtime = hass.data[DOMAIN].pop(entry.entry_id)
+        await runtime.stream.async_shutdown()
+        await runtime.cloud.async_close()
+    return unloaded
+
+
+async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)

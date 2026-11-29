@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (lokal)",
+        "description": "Ange dina Imou Open Platform-uppgifter. Integrationen hittar din VD1, hämtar det lokala lösenordet och konfigurerar det automatiskt.",
+        "data": {
+          "app_id": "App-ID",
+          "app_secret": "App-hemlighet",
+          "region": "Datacenter"
+        }
+      },
+      "device": {
+        "title": "Välj din VD1",
+        "description": "Välj dörrtittaren. Lokal IP är förifylld om den är känd.",
+        "data": {
+          "device_id": "Enhet",
+          "host": "Lokal IP-adress"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Ogiltigt app-ID eller app-hemlighet.",
+      "cannot_connect": "Kan inte nå Imou-molnet.",
+      "quota": "Imou API-kvot slut. Kontrollera Mina resurser i konsolen.",
+      "no_vd1": "Ingen VD1 hittades på detta konto."
+    },
+    "abort": {
+      "already_configured": "Denna VD1 är redan konfigurerad."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Imou VD1-alternativ",
+        "data": {
+          "cooldown_seconds": "Respittid före viloläge (sekunder)",
+          "max_wakes_per_hour": "Max antal väckningar per timme"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status"
+      },
+      "wakes_last_hour": {
+        "name": "Väckningar (senaste timmen)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Rörelse"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Dörrklocka"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Väck nu"
+      }
+    }
+  }
+}

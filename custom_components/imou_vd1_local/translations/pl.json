@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (lokalnie)",
+        "description": "Wprowadź dane logowania Imou Open Platform. Integracja znajdzie VD1, pobierze lokalne hasło i skonfiguruje je automatycznie.",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "Centrum danych"
+        }
+      },
+      "device": {
+        "title": "Wybierz VD1",
+        "description": "Wybierz wizjer. Lokalny adres IP jest wstępnie wypełniony, jeśli znany.",
+        "data": {
+          "device_id": "Urządzenie",
+          "host": "Lokalny adres IP"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Nieprawidłowy App ID lub App Secret.",
+      "cannot_connect": "Nie można połączyć się z chmurą Imou.",
+      "quota": "Wyczerpano limit API Imou. Sprawdź Moje zasoby w konsoli.",
+      "no_vd1": "Nie znaleziono VD1 na tym koncie."
+    },
+    "abort": {
+      "already_configured": "To VD1 jest już skonfigurowane."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opcje Imou VD1",
+        "data": {
+          "cooldown_seconds": "Czas karencji przed uśpieniem (sekundy)",
+          "max_wakes_per_hour": "Maksymalna liczba wybudzeń na godzinę"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Stan"
+      },
+      "wakes_last_hour": {
+        "name": "Wybudzenia (ostatnia godzina)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Ruch"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Dzwonek"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Wybudź teraz"
+      }
+    }
+  }
+}

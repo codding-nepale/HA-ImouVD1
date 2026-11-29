@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (místní)",
+        "description": "Zadejte přihlašovací údaje Imou Open Platform. Integrace najde vaše VD1, získá místní heslo a automaticky jej nastaví.",
+        "data": {
+          "app_id": "App ID",
+          "app_secret": "App Secret",
+          "region": "Datové centrum"
+        }
+      },
+      "device": {
+        "title": "Vyberte své VD1",
+        "description": "Vyberte kukátko. Místní IP je předvyplněna, pokud je známa.",
+        "data": {
+          "device_id": "Zařízení",
+          "host": "Místní IP adresa"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Neplatné App ID nebo App Secret.",
+      "cannot_connect": "Nelze se spojit s cloudem Imou.",
+      "quota": "Kvóta API Imou vyčerpána. Zkontrolujte Moje zdroje v konzoli.",
+      "no_vd1": "Na tomto účtu nebylo nalezeno žádné VD1."
+    },
+    "abort": {
+      "already_configured": "Toto VD1 je již nakonfigurováno."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Možnosti Imou VD1",
+        "data": {
+          "cooldown_seconds": "Odklad před uspáním (sekundy)",
+          "max_wakes_per_hour": "Maximální počet probuzení za hodinu"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Stav"
+      },
+      "wakes_last_hour": {
+        "name": "Probuzení (poslední hodina)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Pohyb"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Zvonek"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Probudit nyní"
+      }
+    }
+  }
+}

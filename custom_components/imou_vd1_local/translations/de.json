@@ -1,0 +1,68 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Imou VD1 (lokal)",
+        "description": "Geben Sie Ihre Imou Open Platform-Zugangsdaten ein. Die Integration findet Ihr VD1, ruft sein lokales Passwort ab und konfiguriert es automatisch.",
+        "data": {
+          "app_id": "App-ID",
+          "app_secret": "App-Secret",
+          "region": "Rechenzentrum"
+        }
+      },
+      "device": {
+        "title": "VD1 auswählen",
+        "description": "Wählen Sie den Türspion. Die lokale IP ist vorausgefüllt, falls bekannt.",
+        "data": {
+          "device_id": "Gerät",
+          "host": "Lokale IP-Adresse"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Ungültige App-ID oder App-Secret.",
+      "cannot_connect": "Imou-Cloud nicht erreichbar.",
+      "quota": "Imou-API-Kontingent erschöpft. Prüfen Sie „Meine Ressourcen“ in der Konsole.",
+      "no_vd1": "Kein VD1 in diesem Konto gefunden."
+    },
+    "abort": {
+      "already_configured": "Dieses VD1 ist bereits konfiguriert."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Imou VD1 Optionen",
+        "data": {
+          "cooldown_seconds": "Wartezeit vor dem Ruhezustand (Sekunden)",
+          "max_wakes_per_hour": "Maximale Aufwachvorgänge pro Stunde"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status"
+      },
+      "wakes_last_hour": {
+        "name": "Aufwachvorgänge (letzte Stunde)"
+      }
+    },
+    "binary_sensor": {
+      "motion": {
+        "name": "Bewegung"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Türklingel"
+      }
+    },
+    "button": {
+      "wake": {
+        "name": "Jetzt aufwecken"
+      }
+    }
+  }
+}

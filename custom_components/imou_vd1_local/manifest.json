@@ -1,0 +1,13 @@
+{
+  "domain": "imou_vd1_local",
+  "name": "Imou VD1 (local)",
+  "version": "0.1.0",
+  "codeowners": ["@codding-nepale"],
+  "config_flow": true,
+  "dependencies": ["ffmpeg", "http", "stream"],
+  "documentation": "https://github.com/codding-nepale/imou-vd1-local",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/codding-nepale/imou-vd1-local/issues",
+  "requirements": ["pyimouapi==2.0.1"]
+}

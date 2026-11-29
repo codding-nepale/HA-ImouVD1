@@ -1,0 +1,19 @@
+# Documents de conception et notes — ne pas publier (demande du propriétaire)
+docs/
+
+# Scripts de rétro-ingénierie jetables et leurs captures
+scratch/
+
+# Environnement et artefacts
+.venv/
+__pycache__/
+*.pyc
+*.xav
+*.pcap
+*.mp4
+*.ts
+
+# Secrets éventuels
+.env
+*_report.json
+*_report.txt
