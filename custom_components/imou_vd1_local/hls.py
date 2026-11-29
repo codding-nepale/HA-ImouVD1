@@ -45,9 +45,14 @@ PLAYLIST = "index.m3u8"
 # it rather than waking the peephole all over again.
 SESSION_IDLE = 60.0
 SESSION_MAX_AGE = 3600.0
-# How long to let ffmpeg produce its first playlist before handing the URL
-# out. A reader that tries once and meets a 404 has no reason to come back.
-READY_TIMEOUT = 8.0
+# A voice assistant allows its skill about eight seconds to answer a
+# directive, and the Lambda in front of it is often set far tighter. So
+# barely wait before handing out the URL...
+READY_TIMEOUT = 2.0
+# ...and wait here instead, inside the request for the playlist, where a
+# player is happy to sit on an open connection but gives up for good on a
+# 404.
+PLAYLIST_WAIT = 12.0
 # One viewing at a time, plus room for a reconnect overlapping the one it
 # replaces. Each session is an ffmpeg, and each keeps the peephole awake.
 MAX_SESSIONS = 2
@@ -298,6 +303,12 @@ class VD1HlsView(HomeAssistantView):
         if path is None:
             raise web.HTTPNotFound
         live.touch()
+
+        # Hold the connection while ffmpeg cuts its first segment rather
+        # than refusing: a player that meets a 404 does not come back, but
+        # it will wait on an answer that is on its way.
+        if filename == PLAYLIST:
+            await live.async_wait_ready(PLAYLIST_WAIT)
         _LOGGER.debug(
             "VD1: HLS %s fetched by %s (%s)",
             filename,
