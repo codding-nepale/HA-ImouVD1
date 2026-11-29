@@ -27,8 +27,9 @@ DEFAULT_VIDEO_CODEC = CODEC_H264
 # Mesure sur deux coeurs, a partir d'une capture reelle : 3,2x le temps reel
 # en pleine resolution contre 3,4x en 1080p -- le cout est le MEME, car le
 # goulot est le decodage HEVC du 2880x1620, et se passer du redimensionnement
-# compense l'encodage plus gros. Reduire n'a donc d'interet que pour un
-# lecteur exigeant une resolution standard : Alexa / Echo Show.
+# compense l'encodage plus gros. Les assistants vocaux, qui exigent une
+# resolution standard, ont leur propre entite en 720p : cette option ne sert
+# donc qu'a menager un lecteur ou un reseau particulierement limite.
 RESOLUTIONS = {
     "full": None,
     "1080p": "1920:1080",

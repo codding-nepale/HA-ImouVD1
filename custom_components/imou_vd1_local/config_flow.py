@@ -168,7 +168,7 @@ class VD1OptionsFlow(OptionsFlow):
                 ): vol.In(
                     {
                         "full": "Pleine (2880x1620)",
-                        "1080p": "1080p (pour Alexa / Echo Show)",
+                        "1080p": "1080p",
                         "720p": "720p",
                     }
                 ),

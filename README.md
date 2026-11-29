@@ -36,6 +36,9 @@ viewing, negligible against the monthly free tier.
 
 - **Camera** — the local live view (H.264, full 2880×1620 by default; see
   *Video format* below).
+- **Camera "Assistants"** — the same view at 1280×720 with a silent AAC
+  track, for Alexa, Google and HomeKit. Hidden by default; see *Voice
+  assistants* below.
 - **Sensors** — status (`online`/`sleep`/`offline`), battery, wake-ups over
   the rolling hour (diagnostic).
 - **Buttons** — Wake now, Reboot.
@@ -70,48 +73,67 @@ go of their own ends.
 
 The VD1 films in **H.265** at 2880×1620, fixed by the hardware (forcing H.264
 through the API is not supported on this model). By default the integration
-**transcodes to H.264 and keeps the full 2880×1620**, because HomeKit, Alexa
-and most browsers refuse HEVC. Transcoding runs only while someone is
-watching, and uses VAAPI when `/dev/dri/renderD128` exists, software
+**transcodes to H.264 and keeps the full 2880×1620**, because voice
+assistants and most browsers refuse HEVC. Transcoding runs only while someone
+is watching, and uses VAAPI when `/dev/dri/renderD128` exists, software
 `libx264` otherwise — measured at 3.2× real time on two cores, so a GPU is
 not required.
 
 Scaling down buys nothing: the same capture transcodes at 3.4× real time at
 1080p, because the bottleneck is decoding the 2880×1620 HEVC, not encoding.
-Pick **1080p** only for a player that insists on a standard resolution —
-Alexa and the Echo Show do.
+Voice assistants, which do insist on a standard resolution, have their own
+720p entity (see below), so lower this only for a player or a network that
+genuinely cannot take the full stream.
 
 Codec and resolution are both in the integration options. If you only ever
 watch in a browser with a working HEVC decoder, switch the codec to **copy**:
 the H.265 frames are then repackaged as-is, at nearly zero CPU cost.
 
-## Alexa and the Echo Show
+## Voice assistants (Alexa, Google, HomeKit)
 
-The integration creates **two** camera entities: `camera.<name>` at full
-resolution for everything else, and `camera.<name>_alexa` at 1280×720 with a
-silent AAC track. Put the **`_alexa` one** in your Alexa filter:
+The integration creates **two** camera entities:
+
+| Entity | Format | For |
+|---|---|---|
+| `camera.<name>` | H.264, full 2880×1620, no audio | Home Assistant, browsers |
+| `camera.<name>_assistants` | H.264 Main, 1280×720, silent AAC | voice assistants |
+
+**Expose the `_assistants` one**, never the main camera. It is hidden in the
+interface by default — it is plumbing, not a second camera for a dashboard.
 
 ```yaml
 alexa:
   smart_home:
     filter:
       include_entities:
-        - camera.juda_porte_alexa
+        - camera.front_door_assistants
 ```
 
-Home Assistant advertises exactly one camera configuration to Alexa — HLS,
-1280×720, H.264, AAC — and then serves whatever the camera produces. The
-Alexa phone app plays anything it can decode, so a mismatch goes unnoticed
-there; an **Echo Show holds you to the promise** and answers *"a problem
-occurred connecting to the device"* when it meets a 2880×1620 stream with no
-audio track at all. The `_alexa` entity is that promise, kept.
+### Why a separate entity
 
-Only one pipeline ever runs: the Alexa entity re-encodes the main stream, and
-only while Alexa is watching (measured at 9.6× real time on two cores).
+Home Assistant advertises exactly one camera configuration to an assistant —
+for Alexa, `alexa/capabilities.py` declares HLS 1280×720 H.264 with AAC — and
+then serves whatever the camera produces, unchanged. Phone apps play anything
+they can decode, so a mismatch goes unnoticed there; the dedicated hardware
+holds you to the promise. An **Echo Show** answers *"a problem occurred
+connecting to the device"* when it meets a 2880×1620 stream with no audio
+track at all. Google's displays and HomeKit want the same H.264 baseline.
 
-Alexa also needs Home Assistant reachable at a public **HTTPS URL on port 443
-with a trusted certificate** — no IP address, no custom port. A tunnel or
-reverse proxy satisfies this; a self-signed certificate does not.
+Only one pipeline ever runs: the `_assistants` entity re-encodes the main
+stream, and only while an assistant is watching — measured at 9.6× real time
+on two cores, since decoding H.264 costs far less than the HEVC decode
+already paid upstream.
+
+### What the assistant needs from your instance
+
+Home Assistant must be reachable at a public **HTTPS URL on port 443 with a
+trusted certificate** — no IP address, no custom port. A tunnel or reverse
+proxy satisfies this; a self-signed certificate does not.
+
+One caveat on the Alexa YAML: `select` entities have **no Alexa adapter** in
+Home Assistant, so listing one exposes nothing. The registered domains are
+`switch`, `light`, `climate`, `cover`, `fan`, `lock`, `number`, `sensor`
+(temperature only), `binary_sensor`, `camera` and a few more.
 
 ## Who can read the stream
 

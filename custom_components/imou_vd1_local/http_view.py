@@ -22,10 +22,12 @@ from .local_stream import VD1Stream
 
 _LOGGER = logging.getLogger(__name__)
 
-# What Home Assistant advertises to Alexa, verbatim, in
-# alexa/capabilities.py: HLS, 1280x720, H.264, AAC. Anything else is a
-# promise the Echo Show will hold us to.
-ALEXA_ARGS = [
+# The shape voice assistants agree on: H.264 Main, 1280x720, AAC audio.
+# Home Assistant advertises exactly this to Alexa (alexa/capabilities.py
+# declares HLS 1280x720 H264 AAC); Google's displays and HomeKit want the
+# same H.264 baseline. Anything else is a promise their hardware will hold
+# us to, even when a phone app lets it slide.
+ASSISTANT_ARGS = [
     "ffmpeg", "-hide_banner", "-loglevel", "warning",
     "-analyzeduration", PROBE_ANALYZEDURATION, "-probesize", PROBE_SIZE,
     "-f", "mpegts", "-i", "pipe:0",
@@ -108,20 +110,21 @@ class VD1StreamView(HomeAssistantView):
         return response
 
 
-class VD1AlexaStreamView(HomeAssistantView):
-    """The same live view, re-encoded into what HA promises Alexa.
+class VD1AssistantStreamView(HomeAssistantView):
+    """The same live view, re-encoded into what voice assistants expect.
 
-    Home Assistant advertises exactly one camera configuration to Alexa —
-    HLS, 1280×720, H.264, AAC — and then serves whatever the camera happens
-    to produce. The Alexa phone app plays anything it can decode, so the
-    mismatch goes unnoticed there; an Echo Show holds the promise and fails
-    with a connection error when it meets a 2880×1620 stream with no audio
-    track at all.
+    Home Assistant advertises exactly one camera configuration to a voice
+    assistant — for Alexa, HLS 1280×720 H.264 with AAC audio — and then
+    serves whatever the camera happens to produce. Phone apps play anything
+    they can decode, so the mismatch goes unnoticed there; the dedicated
+    hardware holds the promise. An Echo Show, for one, fails with a
+    connection error when it meets a 2880×1620 stream with no audio track
+    at all.
 
-    So this endpoint re-encodes to the advertised shape, silent AAC track
+    So this endpoint re-encodes to that common shape, silent AAC track
     included. It is a second encode, but a cheap one (measured at 9.6× real
     time on two cores: decoding H.264 costs far less than the HEVC decode
-    already paid upstream), and it only runs while Alexa is watching.
+    already paid upstream), and it only runs while an assistant is watching.
     """
 
     requires_auth = False
@@ -134,20 +137,20 @@ class VD1AlexaStreamView(HomeAssistantView):
     def __init__(self, token: str, stream: VD1Stream) -> None:
         self._stream = stream
         self._encoders = 0
-        self.url = f"/api/imou_vd1_local/{token}/alexa"
-        self.name = f"api:imou_vd1_local:{token}:alexa"
+        self.url = f"/api/imou_vd1_local/{token}/assistant"
+        self.name = f"api:imou_vd1_local:{token}:assistant"
 
     async def get(self, request: web.Request) -> web.StreamResponse:
         if not _is_local_caller(request):
             _LOGGER.warning(
-                "VD1: refused a non-local request for the Alexa stream from %s",
+                "VD1: refused a non-local request for the assistant stream from %s",
                 request.remote,
             )
             raise web.HTTPNotFound
 
         if self._encoders >= self.MAX_ENCODERS:
-            _LOGGER.warning("VD1: too many Alexa streams at once, refusing")
-            raise web.HTTPServiceUnavailable(text="VD1 Alexa stream busy")
+            _LOGGER.warning("VD1: too many assistant streams at once, refusing")
+            raise web.HTTPServiceUnavailable(text="VD1 assistant stream busy")
         self._encoders += 1
         try:
             return await self._stream_to(request)
@@ -156,7 +159,7 @@ class VD1AlexaStreamView(HomeAssistantView):
 
     async def _stream_to(self, request: web.Request) -> web.StreamResponse:
         proc = await asyncio.create_subprocess_exec(
-            *ALEXA_ARGS,
+            *ASSISTANT_ARGS,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -177,21 +180,28 @@ class VD1AlexaStreamView(HomeAssistantView):
         except (ConnectionResetError, ConnectionError):
             pass
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.debug("VD1 Alexa stream view ended: %s", exc)
+            _LOGGER.debug("VD1 assistant stream view ended: %s", exc)
         finally:
             feeder.cancel()
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
-            with contextlib.suppress(Exception):
+            try:
                 await asyncio.wait_for(proc.wait(), timeout=5)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                # An encoder that ignores SIGTERM would otherwise outlive the
+                # request and hold a slot for good.
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("VD1: assistant encoder teardown: %s", exc)
 
         if response is None:
-            _LOGGER.warning("VD1: the Alexa stream produced nothing")
-            raise web.HTTPServiceUnavailable(text="VD1 Alexa stream unavailable")
+            _LOGGER.warning("VD1: the assistant stream produced nothing")
+            raise web.HTTPServiceUnavailable(text="VD1 assistant stream unavailable")
         return response
 
     async def _feed(self, proc: asyncio.subprocess.Process) -> None:
-        """Pipe the main stream into the Alexa encoder, as a real viewer."""
+        """Pipe the main stream into the assistant encoder, as a real viewer."""
         try:
             assert proc.stdin is not None
             async for chunk in self._stream.subscribe():
@@ -200,7 +210,7 @@ class VD1AlexaStreamView(HomeAssistantView):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.debug("VD1: Alexa feed ended: %s", exc)
+            _LOGGER.debug("VD1: assistant feed ended: %s", exc)
         finally:
             if proc.stdin is not None:
                 with contextlib.suppress(Exception):

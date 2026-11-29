@@ -40,7 +40,7 @@ async def async_setup_entry(
 ) -> None:
     runtime: VD1Runtime = hass.data[DOMAIN][entry.entry_id]
     primary = VD1Camera(runtime)
-    async_add_entities([primary, VD1AlexaCamera(runtime, primary)])
+    async_add_entities([primary, VD1AssistantCamera(runtime, primary)])
 
 
 class VD1Camera(VD1Entity, Camera):
@@ -241,21 +241,27 @@ class VD1Camera(VD1Entity, Camera):
         return buf.getvalue()
 
 
-class VD1AlexaCamera(VD1Camera):
-    """The same peephole, served in the shape Home Assistant promises Alexa.
+class VD1AssistantCamera(VD1Camera):
+    """The same peephole, in the shape voice assistants expect.
 
-    Put *this* entity in the Alexa filter, not the main one: it is 1280×720
-    with a silent AAC track, which is what HA advertises and what an Echo
-    Show insists on. The main camera stays at full resolution for everything
-    else. Only one pipeline ever runs — this entity feeds off the same one.
+    Expose *this* entity to Alexa, Google or HomeKit rather than the main
+    one: it is 1280×720 H.264 with a silent AAC track, the format their
+    hardware insists on. The main camera keeps the full resolution for
+    everything else, and only one pipeline ever runs — this entity feeds off
+    the same one.
+
+    Hidden by default: it is plumbing for the assistants, not a second
+    camera to put on a dashboard. Unhide it from the entity settings if you
+    ever want to look at it.
     """
 
-    _attr_name = "Alexa"
+    _attr_name = "Assistants"
+    _attr_entity_registry_visible_default = False
 
     def __init__(self, runtime: VD1Runtime, primary: VD1Camera) -> None:
         super().__init__(runtime)
         self._primary = primary
-        self._attr_unique_id = f"{runtime.coordinator.device_id}_camera_alexa"
+        self._attr_unique_id = f"{runtime.coordinator.device_id}_camera_assistant"
 
     def _register_snapshot_timer(self) -> None:
         """No timer here: the main camera already keeps the frame we show."""
@@ -268,6 +274,6 @@ class VD1AlexaCamera(VD1Camera):
     async def stream_source(self) -> str | None:
         if not await self._runtime.stream.async_prewarm():
             _LOGGER.warning(
-                "VD1: stream not ready yet; Alexa may need a second try"
+                "VD1: stream not ready yet; the assistant may need a second try"
             )
-        return self._runtime.alexa_url
+        return self._runtime.assistant_url
