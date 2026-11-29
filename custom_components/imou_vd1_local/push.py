@@ -103,10 +103,14 @@ async def async_register_push(
 
     callback_url = f"{base}{webhook.async_generate_path(webhook_id)}"
     try:
-        await cloud.async_set_message_callback(callback_url)
+        shape = await cloud.async_set_message_callback(callback_url)
         # The URL carries the webhook id, which is the only thing guarding an
         # unauthenticated endpoint. Logs get pasted into issues; keep it out.
-        _LOGGER.debug("Imou callback registered (URL withheld from the log)")
+        _LOGGER.warning(
+            "VD1: Imou push callback registered, accepted shape: %s "
+            "(URL withheld from the log)",
+            shape,
+        )
     except Exception as exc:  # noqa: BLE001
         current = await cloud.async_describe_message_callback()
         _LOGGER.warning(

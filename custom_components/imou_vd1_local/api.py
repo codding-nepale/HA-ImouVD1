@@ -21,7 +21,13 @@ from pyimouapi.play_token import (
     dev_login_password,
 )
 
-from .const import API_PROPERTY_SET, API_WAKE, LOCAL_USER, PROP_TLS
+from .const import (
+    API_MESSAGE_CALLBACK_SET,
+    API_PROPERTY_SET,
+    API_WAKE,
+    LOCAL_USER,
+    PROP_TLS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -154,17 +160,47 @@ class ImouCloud:
             _raise_for_code(exc)
             raise ImouApiError(str(exc)) from exc
 
-    async def async_set_message_callback(self, url: str) -> None:
-        """Register the events callback URL (push)."""
-        try:
-            await self._client.async_set_message_callback(
-                status="on",
-                callback_url=url,
-                callback_flag="alarm,deviceStatus",
-                base_push="2",
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise ImouApiError(str(exc)) from exc
+    async def async_set_message_callback(self, url: str) -> str:
+        """Register the events callback URL (push); return the shape accepted.
+
+        The cloud answers OP1003, "invalid parameter", without saying which
+        one, and each attempt costs a file copy and a restart to try again.
+        So try the plausible shapes here, in order, and report the one that
+        worked so it can become the only one.
+
+        The first candidate carries exactly the three fields the cloud
+        itself reports through getMessageCallback — status, callbackUrl,
+        callbackFlag. The library always adds basePush, which that read-back
+        does not list.
+        """
+        attempts = {
+            "three fields (status, callbackUrl, callbackFlag)": {
+                "status": "on",
+                "callbackUrl": url,
+                "callbackFlag": "alarm,deviceStatus",
+            },
+            "alarm flag only": {
+                "status": "on",
+                "callbackUrl": url,
+                "callbackFlag": "alarm",
+            },
+            "with basePush=2": {
+                "status": "on",
+                "callbackUrl": url,
+                "callbackFlag": "alarm,deviceStatus",
+                "basePush": "2",
+            },
+        }
+        last: Exception | None = None
+        for label, params in attempts.items():
+            try:
+                await self._client.async_request_api(API_MESSAGE_CALLBACK_SET, params)
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("VD1: callback shape %r refused: %s", label, exc)
+                last = exc
+                continue
+            return label
+        raise ImouApiError(str(last))
 
     async def async_describe_message_callback(self) -> str:
         """What the cloud currently has registered, in a form safe to log.

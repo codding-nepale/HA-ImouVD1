@@ -51,6 +51,7 @@ CLOUD_HOSTS = {
 API_DEVICES = "/openapi/v2/device.detail.page"
 API_WAKE = "/openapi/wakeUpDevice"
 API_PROPERTY_SET = "/openapi/v2/device.property.set"
+API_MESSAGE_CALLBACK_SET = "/openapi/setMessageCallback"
 
 # Etat appareil
 STATUS_ONLINE = "online"
