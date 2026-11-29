@@ -250,18 +250,33 @@ class VD1AssistantCamera(VD1Camera):
     everything else, and only one pipeline ever runs — this entity feeds off
     the same one.
 
-    Hidden by default: it is plumbing for the assistants, not a second
-    camera to put on a dashboard. Unhide it from the entity settings if you
-    ever want to look at it.
+    Kept out of sight: it is plumbing for the assistants, not a second
+    camera to put on a dashboard. Hidden in the registry, and deliberately
+    *not* attached to the VD1 device — Home Assistant lists every entity of
+    a device on its page, hidden ones included, where it would sit forever
+    labelled "(Hidden) · Streaming" with nothing for anyone to do about it.
+
+    It still appears under the integration's entities if you go looking, and
+    that is where to unhide it should you ever want to watch it.
     """
 
-    _attr_name = "Assistants"
+    # has_entity_name would prefix the device name, and there is no device
+    # here; the name is spelled out so the entity id stays readable.
+    _attr_has_entity_name = False
     _attr_entity_registry_visible_default = False
 
     def __init__(self, runtime: VD1Runtime, primary: VD1Camera) -> None:
         super().__init__(runtime)
         self._primary = primary
         self._attr_unique_id = f"{runtime.coordinator.device_id}_camera_assistant"
+        device = runtime.coordinator.data
+        name = device.device_name if device else "Imou VD1"
+        self._attr_name = f"{name} assistants"
+
+    @property
+    def device_info(self) -> None:
+        """No device on purpose — see the class docstring."""
+        return None
 
     def _register_snapshot_timer(self) -> None:
         """No timer here: the main camera already keeps the frame we show."""

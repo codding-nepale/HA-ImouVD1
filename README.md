@@ -36,9 +36,9 @@ viewing, negligible against the monthly free tier.
 
 - **Camera** — the local live view (H.264, full 2880×1620 by default; see
   *Video format* below).
-- **Camera "Assistants"** — the same view at 1280×720 with a silent AAC
-  track, for Alexa, Google and HomeKit. Hidden by default; see *Voice
-  assistants* below.
+- **Camera "… assistants"** — the same view at 1280×720 with a silent AAC
+  track, for Alexa, Google and HomeKit. Hidden, and kept off the device
+  page; see *Voice assistants* below.
 - **Sensors** — status (`online`/`sleep`/`offline`), battery, wake-ups over
   the rolling hour (diagnostic).
 - **Buttons** — Wake now, Reboot.
@@ -98,8 +98,11 @@ The integration creates **two** camera entities:
 | `camera.<name>` | H.264, full 2880×1620, no audio | Home Assistant, browsers |
 | `camera.<name>_assistants` | H.264 Main, 1280×720, silent AAC | voice assistants |
 
-**Expose the `_assistants` one**, never the main camera. It is hidden in the
-interface by default — it is plumbing, not a second camera for a dashboard.
+**Expose the `_assistants` one**, never the main camera. It is plumbing
+rather than a second camera, so it is hidden and deliberately not attached
+to the VD1 device: Home Assistant lists every entity of a device on its
+page, hidden ones included, and this one has no business sitting there. Find
+it under the integration's entities if you ever want to unhide it.
 
 ```yaml
 alexa:
