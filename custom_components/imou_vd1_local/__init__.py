@@ -112,7 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Evenements (sonnette, mouvement) via webhook push.
     from .push import async_register_push
 
-    await async_register_push(hass, entry, cloud, coordinator.device_id)
+    await async_register_push(hass, entry, cloud, coordinator)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))

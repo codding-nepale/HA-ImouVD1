@@ -67,6 +67,25 @@ class VD1Coordinator(DataUpdateCoordinator[ImouHaDevice]):
 
     # --- status helpers ------------------------------------------------ #
 
+    def apply_push_status(self, status: str) -> None:
+        """Take a status from the cloud's push, with no polling involved.
+
+        The cloud is read every 30 minutes to stay well clear of the call
+        quota (the API answers OP1013 once it is spent), which leaves the
+        status sensor that stale. The push subscription we already hold
+        carries status changes as they happen and costs nothing — it just
+        had nowhere to land until now.
+        """
+        device = self._device
+        if device is None:
+            return
+        entry = device.sensors.setdefault("status", {})
+        if entry.get(STATE) == status:
+            return
+        entry[STATE] = status
+        _LOGGER.debug("VD1: status %r received by push", status)
+        self.async_set_updated_data(device)
+
     def _status(self) -> str | None:
         device = self._device
         if device is None:

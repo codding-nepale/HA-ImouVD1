@@ -27,6 +27,7 @@ import math
 import os
 import struct
 import time
+from collections import deque
 
 from .const import (
     LOCAL_USER,
@@ -46,6 +47,11 @@ FRAME_MARKER = 0x24
 FRAME_HEADER = 6
 KEEPALIVE = 30.0
 QUEUE_MAX = 256  # ~chunks buffered per subscriber before dropping (live)
+FFMPEG_LOG_TAIL = 20  # stderr lines kept, shown only if ffmpeg dies badly
+# DHAV chunk header: magic, then a type byte. 0xfd opens a group of pictures
+# (the I-frame), 0xfc continues it, 0xf0 is audio, 0xf1 is a filler block.
+DHAV_MAGIC = b"DHAV"
+DHAV_KEYFRAME = 0xFD
 WAKE_EXPECTED = 8.0  # measured ~6 s; used for the loading percentage
 
 
@@ -127,6 +133,8 @@ class VD1Stream:
         self._wake_started = 0.0
         self._streaming = False
         self._closed = False
+        self._synced = False  # a keyframe has been seen on this run
+        self._tls_done = False  # plaintext already arranged with the cloud
         self._progress = 0.0
         self._progress_target = 0.0
         self._progress_expected = 1.0
@@ -296,12 +304,28 @@ class VD1Stream:
         self._waking = True
         self._wake_started = time.monotonic()
         self._streaming = False
+        self._synced = False  # each run re-joins the stream mid-flight
         self._mark(1, 12, 2.0)  # reglage TLS cote cloud
-        if self._tls_off is not None:
+
+        # The peephole's own port is the free, truthful test of whether it is
+        # awake. The cloud status is polled every 30 minutes, so it still
+        # reads "sleep" long after a doorbell press woke the device — and a
+        # wake-up call would then be spent, and counted against the hourly
+        # budget, for a device that was already serving.
+        awake = await self._port_open()
+
+        # TLS has to be off for port 8086 to accept plaintext. It is a
+        # setting, not a per-view action: applying it once per run is enough,
+        # and a failed connection below puts it back on the to-do list.
+        if self._tls_off is not None and not self._tls_done:
             with contextlib.suppress(Exception):
                 await self._tls_off()
+                self._tls_done = True
 
-        if await self._is_sleeping():
+        if awake:
+            _LOGGER.debug("VD1 already awake: no wake-up call spent")
+            self._mark(12, 68, 1.0)
+        elif await self._is_sleeping():
             if not self._wake_gate():
                 self._waking = False
                 self._mark(0, 0, 1.0)
@@ -312,7 +336,9 @@ class VD1Stream:
             self._mark(28, 68, WAKE_EXPECTED)  # ouverture du port, mesure ~6 s
             await self._await_port()
         else:
-            self._mark(12, 68, 1.0)  # deja eveille : l'etape saute
+            # Cloud says online but the port is shut: let the connection
+            # retries below sort it out rather than spend a wake-up.
+            self._mark(12, 68, 1.0)
         self._mark(68, 86, 4.0)  # connexion Digest locale
 
         host = await self._host_getter()
@@ -376,14 +402,33 @@ class VD1Stream:
         ]
 
     async def _log_ffmpeg(self, proc: asyncio.subprocess.Process) -> None:
+        """Collect ffmpeg's diagnostics; raise the voice only if it dies badly.
+
+        ffmpeg chatters: a decoder recovering from a mid-stream join can emit
+        hundreds of lines in seconds. Relaying each one as a warning drowned
+        the Home Assistant log and tripped its "logging too frequently"
+        guard, for messages the pipeline recovers from on its own. So the
+        running commentary goes to debug, the tail is kept, and it is shown
+        only when the exit code says something actually failed.
+        """
+        tail: deque[str] = deque(maxlen=FFMPEG_LOG_TAIL)
         if proc.stderr is not None:
             with contextlib.suppress(Exception):
                 async for line in proc.stderr:
                     text = line.decode("utf-8", "replace").rstrip()
                     if text:
-                        _LOGGER.warning("ffmpeg: %s", text)
+                        tail.append(text)
+                        _LOGGER.debug("ffmpeg: %s", text)
         rc = await proc.wait()
-        _LOGGER.warning("VD1: ffmpeg exited with code %s", rc)
+        # -15 is the SIGTERM we send ourselves when the last viewer leaves.
+        if rc in (0, -15, 255):
+            _LOGGER.debug("VD1: ffmpeg exited with code %s", rc)
+            return
+        _LOGGER.warning(
+            "VD1: ffmpeg exited with code %s%s",
+            rc,
+            ("; last output:\n" + "\n".join(tail)) if tail else "",
+        )
 
     async def _fan_out(self, proc: asyncio.subprocess.Process) -> None:
         """Read ffmpeg's MPEG-TS stdout and push to every subscriber queue."""
@@ -415,20 +460,26 @@ class VD1Stream:
                 with contextlib.suppress(asyncio.QueueFull):
                     queue.put_nowait(None)
 
+    async def _port_open(self, timeout: float = 2.0) -> bool:
+        """Is the peephole serving? The free, instant test of being awake."""
+        host = await self._host_getter()
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, VIDEO_PORT), timeout=timeout
+            )
+        except (OSError, asyncio.TimeoutError):
+            return False
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+        return True
+
     async def _await_port(self) -> None:
         deadline = time.monotonic() + WAKE_TIMEOUT
-        host = await self._host_getter()
         while time.monotonic() < deadline:
-            try:
-                _, writer = await asyncio.wait_for(
-                    asyncio.open_connection(host, VIDEO_PORT), timeout=2
-                )
-                writer.close()
-                with contextlib.suppress(Exception):
-                    await writer.wait_closed()
+            if await self._port_open():
                 return
-            except (OSError, asyncio.TimeoutError):
-                await asyncio.sleep(0.5)
+            await asyncio.sleep(0.5)
         raise RuntimeError("VD1 did not open its port after wake-up")
 
     async def _pump_dhav(self, host: str, password: str) -> None:
@@ -436,6 +487,8 @@ class VD1Stream:
             reader, writer = await self._connect_stream(host, password)
         except Exception as exc:  # noqa: BLE001
             _LOGGER.warning("VD1: could not open stream: %s", exc)
+            # Plaintext may be exactly what was missing: re-apply it next time.
+            self._tls_done = False
             await self._stop()
             return
 
@@ -533,7 +586,16 @@ class VD1Stream:
                 return
 
     @staticmethod
-    def _demux(buffer: bytearray, out) -> None:
+    def _keyframe_offset(payload: bytes) -> int | None:
+        """Where a group of pictures opens in this payload, if it does."""
+        pos = payload.find(DHAV_MAGIC)
+        while pos != -1:
+            if len(payload) > pos + 4 and payload[pos + 4] == DHAV_KEYFRAME:
+                return pos
+            pos = payload.find(DHAV_MAGIC, pos + 1)
+        return None
+
+    def _demux(self, buffer: bytearray, out) -> None:
         while True:
             if bytes(buffer[:8]) == b"HTTP/1.1":
                 end = buffer.find(b"\r\n\r\n")
@@ -558,6 +620,23 @@ class VD1Stream:
                 return
             payload = bytes(buffer[FRAME_HEADER : FRAME_HEADER + length])
             del buffer[: FRAME_HEADER + length]
+
+            # We join a running stream, so the first frames usually belong to
+            # a group of pictures whose I-frame is already gone. Handing them
+            # to ffmpeg produces nothing but "Could not find ref with POC" and
+            # "Error constructing the frame RPS" — hundreds of lines a second
+            # — until the next I-frame arrives and the decoder recovers. So
+            # wait for that I-frame instead, and start there. Measured on the
+            # VD1: one every 3.9 s, so a few seconds at worst, spent behind
+            # the loading screen rather than on screen as broken pictures.
+            if not self._synced:
+                offset = self._keyframe_offset(payload)
+                if offset is None:
+                    continue
+                self._synced = True
+                _LOGGER.debug("VD1: keyframe found, decoding from here")
+                payload = payload[offset:]
+
             with contextlib.suppress(Exception):
                 out.write(payload)
 

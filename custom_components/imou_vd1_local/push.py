@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.network import NoURLAvailableError
 
-from .const import DOMAIN
+from .const import DOMAIN, STATUS_OFFLINE, STATUS_ONLINE, STATUS_SLEEP
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,15 +31,31 @@ SIGNAL_MOTION = f"{DOMAIN}_motion"
 
 MOTION_TYPES = {"131330", "218103808", "motion", "humanDetect", "217"}
 
+# The callback is registered with callbackFlag="alarm,deviceStatus", so the
+# cloud already pushes status changes as they happen — no polling, no call
+# quota spent. Spellings vary by firmware and region, hence a map rather
+# than a comparison.
+STATUS_WORDS = {
+    "online": STATUS_ONLINE,
+    "on": STATUS_ONLINE,
+    "offline": STATUS_OFFLINE,
+    "off": STATUS_OFFLINE,
+    "sleep": STATUS_SLEEP,
+    "sleeping": STATUS_SLEEP,
+    "dormant": STATUS_SLEEP,
+}
+STATUS_KEYS = ("status", "deviceStatus", "onlineStatus", "devStatus", "state")
+
 
 def _signal(base: str, device_id: str) -> str:
     return f"{base}_{device_id}"
 
 
 async def async_register_push(
-    hass: HomeAssistant, entry: ConfigEntry, cloud, device_id: str
+    hass: HomeAssistant, entry: ConfigEntry, cloud, coordinator
 ) -> None:
     """Enregistre le webhook et déclare son URL au cloud Imou."""
+    device_id = coordinator.device_id
     webhook_id = entry.data.get("webhook_id") or webhook.async_generate_id()
     if entry.data.get("webhook_id") != webhook_id:
         hass.config_entries.async_update_entry(
@@ -53,7 +69,7 @@ async def async_register_push(
             payload: dict[str, Any] = await request.json()
         except Exception:  # noqa: BLE001
             return Response(status=204)
-        _dispatch(hass, device_id, payload)
+        _dispatch(hass, coordinator, device_id, payload)
         return Response(status=200)
 
     webhook.async_register(
@@ -64,7 +80,9 @@ async def async_register_push(
     try:
         callback_url = webhook.async_generate_url(hass, webhook_id)
         await cloud.async_set_message_callback(callback_url)
-        _LOGGER.debug("Imou callback registered: %s", callback_url)
+        # The URL carries the webhook id, which is the only thing guarding an
+        # unauthenticated endpoint. Logs get pasted into issues; keep it out.
+        _LOGGER.debug("Imou callback registered (URL withheld from the log)")
     except NoURLAvailableError as exc:
         _LOGGER.warning(
             "No public URL available: push events will not work until Home "
@@ -75,7 +93,21 @@ async def async_register_push(
         _LOGGER.warning("Could not register Imou callback: %s", exc)
 
 
-def _dispatch(hass: HomeAssistant, device_id: str, payload: dict[str, Any]) -> None:
+def _status_from(payload: dict[str, Any]) -> str | None:
+    """The device status carried by a push, whatever shape it arrives in."""
+    body = payload.get("body")
+    sources = (payload, body if isinstance(body, dict) else {})
+    for source in sources:
+        for key in STATUS_KEYS:
+            value = source.get(key)
+            if isinstance(value, str) and value.lower() in STATUS_WORDS:
+                return STATUS_WORDS[value.lower()]
+    return None
+
+
+def _dispatch(
+    hass: HomeAssistant, coordinator, device_id: str, payload: dict[str, Any]
+) -> None:
     did = str(
         payload.get("deviceId")
         or payload.get("did")
@@ -92,11 +124,18 @@ def _dispatch(hass: HomeAssistant, device_id: str, payload: dict[str, Any]) -> N
         or ""
     )
 
+    status = _status_from(payload)
+    if status is not None:
+        coordinator.apply_push_status(status)
+        return
+
     low = msg_type.lower()
     if msg_type in MOTION_TYPES or "motion" in low or "detect" in low:
         async_dispatcher_send(hass, _signal(SIGNAL_MOTION, device_id), payload)
     else:
+        # Keys only, never values: a push may carry URLs or tokens.
         _LOGGER.info(
-            "VD1: unknown push msgType=%r (to be identified under real conditions)",
+            "VD1: unhandled push msgType=%r, fields=%s",
             msg_type,
+            sorted(payload)[:12],
         )

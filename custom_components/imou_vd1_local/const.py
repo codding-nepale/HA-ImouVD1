@@ -77,6 +77,12 @@ WAKE_TIMEOUT = 30
 # premier octet, avec « Immediate exit requested ». D'ou le prechauffage.
 PREWARM_TIMEOUT = 45.0  # attente max dans stream_source() avant de rendre l'URL
 PREWARM_GRACE = 30.0  # duree pendant laquelle le flux reste chaud ensuite
+# Un assistant vocal, lui, n'attend pas : sa directive doit recevoir une
+# reponse en quelques secondes, sinon l'appareil annonce une panne du skill
+# (« la camera ne repond pas »). On lance donc le prechauffage et on rend
+# l'URL tout de suite ; il continue en tache de fond et la tentative
+# suivante trouve le flux chaud.
+PREWARM_ASSISTANT_TIMEOUT = 3.0
 
 # Bornes de la sonde d'entree ffmpeg. Mesure sur une capture reelle du judas
 # (2880x1620, HEVC, 10 i/s) : 6,6 s -> 1,9 s avant le premier octet. Des

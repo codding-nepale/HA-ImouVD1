@@ -16,7 +16,12 @@ from homeassistant.helpers.event import async_track_time_interval
 from datetime import timedelta
 
 from . import VD1Runtime
-from .const import DOMAIN, PROBE_ANALYZEDURATION, PROBE_SIZE
+from .const import (
+    DOMAIN,
+    PREWARM_ASSISTANT_TIMEOUT,
+    PROBE_ANALYZEDURATION,
+    PROBE_SIZE,
+)
 from .entity import VD1Entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -287,8 +292,14 @@ class VD1AssistantCamera(VD1Camera):
         return await self._primary.async_camera_image(width, height)
 
     async def stream_source(self) -> str | None:
-        if not await self._runtime.stream.async_prewarm():
-            _LOGGER.warning(
-                "VD1: stream not ready yet; the assistant may need a second try"
-            )
+        # Never make an assistant wait. Its directive has a budget of a few
+        # seconds; blocking through a cold start the way the main camera
+        # does gets the Echo Show answering "the camera is not responding,
+        # a problem occurred with the device's skill". So give the warm-up a
+        # brief head start — instant when the peephole is already awake —
+        # then hand the URL over and let it finish in the background.
+        if not await self._runtime.stream.async_prewarm(
+            timeout=PREWARM_ASSISTANT_TIMEOUT
+        ):
+            _LOGGER.debug("VD1: assistant served a stream that is still warming up")
         return self._runtime.assistant_url
