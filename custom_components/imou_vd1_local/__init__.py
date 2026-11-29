@@ -47,6 +47,7 @@ class VD1Runtime:
     coordinator: VD1Coordinator
     stream: VD1Stream
     stream_url: str
+    alexa_url: str
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -90,15 +91,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # HTTP view that serves the MPEG-TS stream; go2rtc / HA's stream read it.
     import secrets
 
-    from .http_view import VD1StreamView
+    from .http_view import VD1AlexaStreamView, VD1StreamView
 
     token = secrets.token_urlsafe(24)
     hass.http.register_view(VD1StreamView(token, stream))
+    # Second endpoint, re-encoded to what HA advertises to Alexa. Same token,
+    # same pipeline; it only runs when something actually reads it.
+    hass.http.register_view(VD1AlexaStreamView(token, stream))
     port = hass.http.server_port or 8123
-    stream_url = f"http://127.0.0.1:{port}/api/imou_vd1_local/{token}"
+    base = f"http://127.0.0.1:{port}/api/imou_vd1_local/{token}"
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = VD1Runtime(
-        cloud=cloud, coordinator=coordinator, stream=stream, stream_url=stream_url
+        cloud=cloud,
+        coordinator=coordinator,
+        stream=stream,
+        stream_url=base,
+        alexa_url=f"{base}/alexa",
     )
 
     # Evenements (sonnette, mouvement) via webhook push.

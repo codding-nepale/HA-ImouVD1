@@ -9,15 +9,37 @@ and releases it on disconnect, after which the device sleeps.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import logging
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
+from .const import PROBE_ANALYZEDURATION, PROBE_SIZE
 from .local_stream import VD1Stream
 
 _LOGGER = logging.getLogger(__name__)
+
+# What Home Assistant advertises to Alexa, verbatim, in
+# alexa/capabilities.py: HLS, 1280x720, H.264, AAC. Anything else is a
+# promise the Echo Show will hold us to.
+ALEXA_ARGS = [
+    "ffmpeg", "-hide_banner", "-loglevel", "warning",
+    "-analyzeduration", PROBE_ANALYZEDURATION, "-probesize", PROBE_SIZE,
+    "-f", "mpegts", "-i", "pipe:0",
+    # The peephole has no microphone, but the advertised configuration
+    # includes AAC, so a silent track is what makes the contract true.
+    "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
+    "-vf", "scale=1280:720",
+    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+    "-crf", "23", "-g", "20",  # ~2 s between keyframes: short HLS segments
+    "-profile:v", "main", "-level", "4.0", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "64k",
+    "-shortest",
+    "-f", "mpegts", "-muxdelay", "0.1", "pipe:1",
+]
 
 
 def _is_local_caller(request: web.Request) -> bool:
@@ -84,3 +106,102 @@ class VD1StreamView(HomeAssistantView):
         if response is None:
             raise web.HTTPServiceUnavailable(text="VD1 stream unavailable")
         return response
+
+
+class VD1AlexaStreamView(HomeAssistantView):
+    """The same live view, re-encoded into what HA promises Alexa.
+
+    Home Assistant advertises exactly one camera configuration to Alexa —
+    HLS, 1280×720, H.264, AAC — and then serves whatever the camera happens
+    to produce. The Alexa phone app plays anything it can decode, so the
+    mismatch goes unnoticed there; an Echo Show holds the promise and fails
+    with a connection error when it meets a 2880×1620 stream with no audio
+    track at all.
+
+    So this endpoint re-encodes to the advertised shape, silent AAC track
+    included. It is a second encode, but a cheap one (measured at 9.6× real
+    time on two cores: decoding H.264 costs far less than the HEVC decode
+    already paid upstream), and it only runs while Alexa is watching.
+    """
+
+    requires_auth = False
+    cors_allowed = True
+
+    # One encoder per request, so the count is capped: a reconnect may briefly
+    # overlap with the connection it replaces, nothing beyond that.
+    MAX_ENCODERS = 2
+
+    def __init__(self, token: str, stream: VD1Stream) -> None:
+        self._stream = stream
+        self._encoders = 0
+        self.url = f"/api/imou_vd1_local/{token}/alexa"
+        self.name = f"api:imou_vd1_local:{token}:alexa"
+
+    async def get(self, request: web.Request) -> web.StreamResponse:
+        if not _is_local_caller(request):
+            _LOGGER.warning(
+                "VD1: refused a non-local request for the Alexa stream from %s",
+                request.remote,
+            )
+            raise web.HTTPNotFound
+
+        if self._encoders >= self.MAX_ENCODERS:
+            _LOGGER.warning("VD1: too many Alexa streams at once, refusing")
+            raise web.HTTPServiceUnavailable(text="VD1 Alexa stream busy")
+        self._encoders += 1
+        try:
+            return await self._stream_to(request)
+        finally:
+            self._encoders -= 1
+
+    async def _stream_to(self, request: web.Request) -> web.StreamResponse:
+        proc = await asyncio.create_subprocess_exec(
+            *ALEXA_ARGS,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        feeder = asyncio.get_running_loop().create_task(self._feed(proc))
+        response: web.StreamResponse | None = None
+        try:
+            assert proc.stdout is not None
+            while True:
+                chunk = await proc.stdout.read(32768)
+                if not chunk:
+                    break
+                if response is None:
+                    response = web.StreamResponse()
+                    response.content_type = "video/mp2t"
+                    await response.prepare(request)
+                await response.write(chunk)
+        except (ConnectionResetError, ConnectionError):
+            pass
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("VD1 Alexa stream view ended: %s", exc)
+        finally:
+            feeder.cancel()
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=5)
+
+        if response is None:
+            _LOGGER.warning("VD1: the Alexa stream produced nothing")
+            raise web.HTTPServiceUnavailable(text="VD1 Alexa stream unavailable")
+        return response
+
+    async def _feed(self, proc: asyncio.subprocess.Process) -> None:
+        """Pipe the main stream into the Alexa encoder, as a real viewer."""
+        try:
+            assert proc.stdin is not None
+            async for chunk in self._stream.subscribe():
+                proc.stdin.write(chunk)
+                await proc.stdin.drain()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("VD1: Alexa feed ended: %s", exc)
+        finally:
+            if proc.stdin is not None:
+                with contextlib.suppress(Exception):
+                    proc.stdin.close()

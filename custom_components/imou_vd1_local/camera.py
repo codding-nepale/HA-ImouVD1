@@ -39,7 +39,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     runtime: VD1Runtime = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([VD1Camera(runtime)])
+    primary = VD1Camera(runtime)
+    async_add_entities([primary, VD1AlexaCamera(runtime, primary)])
 
 
 class VD1Camera(VD1Entity, Camera):
@@ -63,6 +64,9 @@ class VD1Camera(VD1Entity, Camera):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        self._register_snapshot_timer()
+
+    def _register_snapshot_timer(self) -> None:
         # Keep a fresh last frame while streaming, so the card still shows the
         # last view once the device sleeps again.
         self.async_on_remove(
@@ -235,3 +239,35 @@ class VD1Camera(VD1Entity, Camera):
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=80)
         return buf.getvalue()
+
+
+class VD1AlexaCamera(VD1Camera):
+    """The same peephole, served in the shape Home Assistant promises Alexa.
+
+    Put *this* entity in the Alexa filter, not the main one: it is 1280×720
+    with a silent AAC track, which is what HA advertises and what an Echo
+    Show insists on. The main camera stays at full resolution for everything
+    else. Only one pipeline ever runs — this entity feeds off the same one.
+    """
+
+    _attr_name = "Alexa"
+
+    def __init__(self, runtime: VD1Runtime, primary: VD1Camera) -> None:
+        super().__init__(runtime)
+        self._primary = primary
+        self._attr_unique_id = f"{runtime.coordinator.device_id}_camera_alexa"
+
+    def _register_snapshot_timer(self) -> None:
+        """No timer here: the main camera already keeps the frame we show."""
+
+    async def async_camera_image(
+        self, width: int | None = None, height: int | None = None
+    ) -> bytes | None:
+        return await self._primary.async_camera_image(width, height)
+
+    async def stream_source(self) -> str | None:
+        if not await self._runtime.stream.async_prewarm():
+            _LOGGER.warning(
+                "VD1: stream not ready yet; Alexa may need a second try"
+            )
+        return self._runtime.alexa_url

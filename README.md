@@ -85,6 +85,34 @@ Codec and resolution are both in the integration options. If you only ever
 watch in a browser with a working HEVC decoder, switch the codec to **copy**:
 the H.265 frames are then repackaged as-is, at nearly zero CPU cost.
 
+## Alexa and the Echo Show
+
+The integration creates **two** camera entities: `camera.<name>` at full
+resolution for everything else, and `camera.<name>_alexa` at 1280×720 with a
+silent AAC track. Put the **`_alexa` one** in your Alexa filter:
+
+```yaml
+alexa:
+  smart_home:
+    filter:
+      include_entities:
+        - camera.juda_porte_alexa
+```
+
+Home Assistant advertises exactly one camera configuration to Alexa — HLS,
+1280×720, H.264, AAC — and then serves whatever the camera produces. The
+Alexa phone app plays anything it can decode, so a mismatch goes unnoticed
+there; an **Echo Show holds you to the promise** and answers *"a problem
+occurred connecting to the device"* when it meets a 2880×1620 stream with no
+audio track at all. The `_alexa` entity is that promise, kept.
+
+Only one pipeline ever runs: the Alexa entity re-encodes the main stream, and
+only while Alexa is watching (measured at 9.6× real time on two cores).
+
+Alexa also needs Home Assistant reachable at a public **HTTPS URL on port 443
+with a trusted certificate** — no IP address, no custom port. A tunnel or
+reverse proxy satisfies this; a self-signed certificate does not.
+
 ## Who can read the stream
 
 The video is served over an internal Home Assistant URL carrying an
