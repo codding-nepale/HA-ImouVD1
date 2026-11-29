@@ -18,7 +18,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
 from .const import PROBE_ANALYZEDURATION, PROBE_SIZE
-from .local_stream import VD1Stream
+from .local_stream import QUEUE_MAX, VD1Stream
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -244,18 +244,29 @@ class VD1AssistantStreamView(HomeAssistantView):
         negotiable immediately and simply turns into the real view.
         """
         assert proc.stdin is not None
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        # Bounded, and dropping the oldest when full, exactly as the fan-out
+        # does. An unbounded queue here would quietly undo that cap: a slow
+        # encoder would let this grow at the bitrate of the stream, with
+        # nothing to stop it.
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_MAX)
+
+        def offer(item: bytes | None) -> None:
+            if queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()  # drop oldest, stay live
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(item)
 
         async def pull() -> None:
             try:
                 async for chunk in self._stream.subscribe():
-                    await queue.put(chunk)
+                    offer(chunk)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("VD1: assistant source ended: %s", exc)
             finally:
-                await queue.put(None)
+                offer(None)
 
         puller = asyncio.get_running_loop().create_task(pull())
         try:
