@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from aiohttp.web import Request, Response
 from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.network import NoURLAvailableError
+from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .const import DOMAIN, STATUS_OFFLINE, STATUS_ONLINE, STATUS_SLEEP
 
@@ -77,20 +78,44 @@ async def async_register_push(
     )
     entry.async_on_unload(lambda: webhook.async_unregister(hass, webhook_id))
 
+    # webhook.async_generate_url() would happily hand back an internal
+    # address: it allows internal URLs and IPs, and never uses the Nabu Casa
+    # one (allow_cloud is False there). The cloud has to reach this from the
+    # internet, so ask for exactly that and say so plainly when there is none,
+    # rather than posting a LAN address and reading back "invalid parameter".
     try:
-        callback_url = webhook.async_generate_url(hass, webhook_id)
+        base = get_url(
+            hass,
+            allow_internal=False,
+            allow_ip=False,
+            require_ssl=True,
+            require_standard_port=True,
+        )
+    except NoURLAvailableError:
+        _LOGGER.warning(
+            "VD1: no public HTTPS address for this Home Assistant, so the "
+            "Imou cloud has nowhere to push to. Doorbell and motion events "
+            "stay off until one is set in Settings > System > Network "
+            "(https, port 443, trusted certificate). Local live view is "
+            "unaffected"
+        )
+        return
+
+    callback_url = f"{base}{webhook.async_generate_path(webhook_id)}"
+    try:
         await cloud.async_set_message_callback(callback_url)
         # The URL carries the webhook id, which is the only thing guarding an
         # unauthenticated endpoint. Logs get pasted into issues; keep it out.
         _LOGGER.debug("Imou callback registered (URL withheld from the log)")
-    except NoURLAvailableError as exc:
-        _LOGGER.warning(
-            "No public URL available: push events will not work until Home "
-            "Assistant is reachable from the internet (%s)",
-            exc,
-        )
     except Exception as exc:  # noqa: BLE001
-        _LOGGER.warning("Could not register Imou callback: %s", exc)
+        current = await cloud.async_describe_message_callback()
+        _LOGGER.warning(
+            "VD1: the Imou cloud refused our callback (%s). Host offered: %s. "
+            "Currently registered there: %s",
+            exc,
+            urlparse(base).hostname,
+            current,
+        )
 
 
 def _status_from(payload: dict[str, Any]) -> str | None:

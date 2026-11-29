@@ -166,6 +166,27 @@ class ImouCloud:
         except Exception as exc:  # noqa: BLE001
             raise ImouApiError(str(exc)) from exc
 
+    async def async_describe_message_callback(self) -> str:
+        """What the cloud currently has registered, in a form safe to log.
+
+        Used to make sense of an OP1003 refusal, which says "invalid
+        parameter" without saying which one. The callback URL is left out:
+        it carries the webhook id, and that id is all that guards an
+        unauthenticated endpoint.
+        """
+        try:
+            data = await self._client.async_get_message_callback()
+        except Exception as exc:  # noqa: BLE001
+            return f"unreadable ({exc})"
+        if not isinstance(data, dict):
+            return "no settings returned"
+        shown = {
+            key: value
+            for key, value in data.items()
+            if "url" not in key.lower() and "token" not in key.lower()
+        }
+        return f"{shown or 'empty'} (fields: {sorted(data)})"
+
     @property
     def ha_manager(self) -> ImouHaDeviceManager:
         return self._ha
