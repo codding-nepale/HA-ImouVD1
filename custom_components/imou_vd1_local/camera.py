@@ -7,6 +7,7 @@ import io
 import logging
 import subprocess
 import time
+from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -285,6 +286,23 @@ class VD1AssistantCamera(VD1Camera):
 
     def _register_snapshot_timer(self) -> None:
         """No timer here: the main camera already keeps the frame we show."""
+
+    async def async_refresh_providers(self, **kwargs: Any) -> None:
+        """Keep this entity on HLS by never attaching a WebRTC provider.
+
+        Home Assistant advertises WebRTC to Alexa whenever a provider such as
+        the bundled go2rtc can read the source, and an Echo Show then prefers
+        it over HLS. But the WebRTC handshake is given **five seconds** to
+        produce an answer, and a peephole that has to be woken over the cloud
+        cannot be ready in five seconds — the directive comes back
+        "ENDPOINT_UNREACHABLE: camera did not answer in time", which the
+        device reports as a problem with the skill.
+
+        Leaving `_webrtc_provider` unset drops StreamType.WEB_RTC from this
+        entity's capabilities, so Alexa falls back to HLS, whose reader
+        allows thirty seconds — enough for the cold start. The main camera is
+        untouched and keeps WebRTC for the Home Assistant interface.
+        """
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
