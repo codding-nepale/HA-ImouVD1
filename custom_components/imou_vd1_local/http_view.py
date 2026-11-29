@@ -27,8 +27,28 @@ _LOGGER = logging.getLogger(__name__)
 # declares HLS 1280x720 H264 AAC); Google's displays and HomeKit want the
 # same H.264 baseline. Anything else is a promise their hardware will hold
 # us to, even when a phone app lets it slide.
+# A holding picture, encoded to the same shape the assistant stream will
+# carry. It is written into the encoder first so the endpoint answers with
+# real video within a second: go2rtc is given five seconds to negotiate
+# WebRTC and Home Assistant's HLS worker thirty, while waking the peephole
+# alone takes eight. Everything is scaled to 1280x720 before the encoder, so
+# the switch from this to live pictures never changes its input geometry.
+FILLER_SECONDS = "30"
+FILLER_ARGS = [
+    "ffmpeg", "-hide_banner", "-loglevel", "error",
+    "-f", "lavfi", "-i", "color=c=0x101010:s=1280x720:r=10",
+    "-t", FILLER_SECONDS,
+    "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+    "-crf", "30", "-g", "10",
+    "-profile:v", "main", "-level", "4.0", "-pix_fmt", "yuv420p", "-an",
+    "-f", "mpegts", "-muxdelay", "0.1", "pipe:1",
+]
+
 ASSISTANT_ARGS = [
     "ffmpeg", "-hide_banner", "-loglevel", "warning",
+    # The input switches from the holding picture to the live stream, which
+    # restarts timestamps; regenerate them rather than trip over the jump.
+    "-fflags", "+genpts+igndts",
     "-analyzeduration", PROBE_ANALYZEDURATION, "-probesize", PROBE_SIZE,
     "-f", "mpegts", "-i", "pipe:0",
     # The peephole has no microphone, but the advertised configuration
@@ -137,6 +157,7 @@ class VD1AssistantStreamView(HomeAssistantView):
     def __init__(self, token: str, stream: VD1Stream) -> None:
         self._stream = stream
         self._encoders = 0
+        self._filler_ts: bytes | None = None
         self.url = f"/api/imou_vd1_local/{token}/assistant"
         self.name = f"api:imou_vd1_local:{token}:assistant"
 
@@ -200,18 +221,69 @@ class VD1AssistantStreamView(HomeAssistantView):
             raise web.HTTPServiceUnavailable(text="VD1 assistant stream unavailable")
         return response
 
+    async def _filler(self) -> bytes:
+        """The holding picture, encoded once and kept for later viewers."""
+        if self._filler_ts is None:
+            proc = await asyncio.create_subprocess_exec(
+                *FILLER_ARGS,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            data, _ = await proc.communicate()
+            self._filler_ts = data or b""
+            _LOGGER.debug("VD1: holding picture ready (%d bytes)", len(self._filler_ts))
+        return self._filler_ts
+
     async def _feed(self, proc: asyncio.subprocess.Process) -> None:
-        """Pipe the main stream into the assistant encoder, as a real viewer."""
+        """Hold the encoder fed: the waiting picture first, then live video.
+
+        Without this the endpoint stays silent through the cold start — eight
+        seconds to wake the peephole, then the local connection and the
+        probes — and both readers give up long before the first frame. Here
+        the encoder has pictures from the first second, so the stream is
+        negotiable immediately and simply turns into the real view.
+        """
+        assert proc.stdin is not None
+        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+        async def pull() -> None:
+            try:
+                async for chunk in self._stream.subscribe():
+                    await queue.put(chunk)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("VD1: assistant source ended: %s", exc)
+            finally:
+                await queue.put(None)
+
+        puller = asyncio.get_running_loop().create_task(pull())
         try:
-            assert proc.stdin is not None
-            async for chunk in self._stream.subscribe():
+            filler = await self._filler()
+            # MPEG-TS packets are 188 bytes; never split one. Roughly half a
+            # second of the holding picture per turn keeps it near real time.
+            step = max(188, (len(filler) // (int(FILLER_SECONDS) * 2) // 188) * 188)
+            sent = 0
+            chunk: bytes | None = None
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(queue.get(), timeout=0.5)
+                    break
+                except asyncio.TimeoutError:
+                    if sent < len(filler):
+                        proc.stdin.write(filler[sent : sent + step])
+                        await proc.stdin.drain()
+                        sent += step
+            _LOGGER.debug("VD1: live pictures reached the assistant encoder")
+            while chunk is not None:
                 proc.stdin.write(chunk)
                 await proc.stdin.drain()
+                chunk = await queue.get()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("VD1: assistant feed ended: %s", exc)
         finally:
-            if proc.stdin is not None:
-                with contextlib.suppress(Exception):
-                    proc.stdin.close()
+            puller.cancel()
+            with contextlib.suppress(Exception):
+                proc.stdin.close()

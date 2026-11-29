@@ -217,7 +217,7 @@ class VD1Camera(VD1Entity, Camera):
         )
 
         # Arc turning at one revolution per second, independent of progress.
-        radius = h * 0.30  # large enough to ring the number, not cross it
+        radius = h * 0.24  # rings the number without reaching the bar
         start = (time.monotonic() * 360) % 360
         draw.arc(
             [cx - radius, cy - radius, cx + radius, cy + radius],
@@ -229,7 +229,7 @@ class VD1Camera(VD1Entity, Camera):
 
         bar_w = int(w * 0.5)
         bx = int(cx - bar_w / 2)
-        by = int(h * 0.80)
+        by = int(h * 0.88)
         thickness = max(6, int(h * 0.014))
         draw.rounded_rectangle(
             [bx, by, bx + bar_w, by + thickness], radius=thickness // 2,
@@ -286,23 +286,6 @@ class VD1AssistantCamera(VD1Camera):
 
     def _register_snapshot_timer(self) -> None:
         """No timer here: the main camera already keeps the frame we show."""
-
-    async def async_refresh_providers(self, **kwargs: Any) -> None:
-        """Keep this entity on HLS by never attaching a WebRTC provider.
-
-        Home Assistant advertises WebRTC to Alexa whenever a provider such as
-        the bundled go2rtc can read the source, and an Echo Show then prefers
-        it over HLS. But the WebRTC handshake is given **five seconds** to
-        produce an answer, and a peephole that has to be woken over the cloud
-        cannot be ready in five seconds — the directive comes back
-        "ENDPOINT_UNREACHABLE: camera did not answer in time", which the
-        device reports as a problem with the skill.
-
-        Leaving `_webrtc_provider` unset drops StreamType.WEB_RTC from this
-        entity's capabilities, so Alexa falls back to HLS, whose reader
-        allows thirty seconds — enough for the cold start. The main camera is
-        untouched and keeps WebRTC for the Home Assistant interface.
-        """
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
