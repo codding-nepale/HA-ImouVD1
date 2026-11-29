@@ -45,6 +45,9 @@ PLAYLIST = "index.m3u8"
 # it rather than waking the peephole all over again.
 SESSION_IDLE = 60.0
 SESSION_MAX_AGE = 3600.0
+# How long to let ffmpeg produce its first playlist before handing the URL
+# out. A reader that tries once and meets a 404 has no reason to come back.
+READY_TIMEOUT = 8.0
 # One viewing at a time, plus room for a reconnect overlapping the one it
 # replaces. Each session is an ffmpeg, and each keeps the peephole awake.
 MAX_SESSIONS = 2
@@ -138,6 +141,28 @@ class VD1HlsSession:
         loop.create_task(self._log())
         _LOGGER.debug("VD1: HLS session started")
 
+    async def async_wait_ready(self, timeout: float = READY_TIMEOUT) -> bool:
+        """Wait for the playlist to exist, so the first fetch cannot 404.
+
+        ffmpeg needs a few seconds to cut its first segment and write the
+        playlist. Handing out the URL before then means the first reader
+        meets a 404 — and a reader that tries once and is refused has no
+        reason to try again.
+        """
+        if self._dir is None:
+            return False
+        playlist = self._dir / PLAYLIST
+        loop = asyncio.get_running_loop()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if await loop.run_in_executor(None, playlist.exists):
+                return True
+            await asyncio.sleep(0.25)
+        _LOGGER.warning(
+            "VD1: the assistant playlist was not ready in %.0f s", timeout
+        )
+        return False
+
     async def _log(self) -> None:
         proc = self._proc
         if proc is None or proc.stderr is None:
@@ -211,6 +236,7 @@ class VD1HlsManager:
         session = VD1HlsSession(self._stream)
         await session.async_start()
         self._sessions[session.id] = session
+        await session.async_wait_ready()
         return f"{self._base}/hls/{session.id}/{PLAYLIST}"
 
     async def async_get(self, session_id: str) -> VD1HlsSession | None:
