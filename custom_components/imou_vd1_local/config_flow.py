@@ -165,7 +165,13 @@ class VD1OptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_RESOLUTION,
                     default=options.get(CONF_RESOLUTION, DEFAULT_RESOLUTION),
-                ): vol.In({"full": "Pleine (2880x1620)", "1080p": "1080p", "720p": "720p"}),
+                ): vol.In(
+                    {
+                        "full": "Pleine (2880x1620)",
+                        "1080p": "1080p (pour Alexa / Echo Show)",
+                        "720p": "720p",
+                    }
+                ),
                 vol.Optional(
                     CONF_COOLDOWN,
                     default=options.get(CONF_COOLDOWN, DEFAULT_COOLDOWN),

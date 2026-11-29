@@ -34,8 +34,8 @@ viewing, negligible against the monthly free tier.
 
 ## Entities
 
-- **Camera** — the local live view (H.264 1080p by default; see *Video
-  format* below).
+- **Camera** — the local live view (H.264, full 2880×1620 by default; see
+  *Video format* below).
 - **Sensors** — status (`online`/`sleep`/`offline`), battery, wake-ups over
   the rolling hour (diagnostic).
 - **Buttons** — Wake now, Reboot.
@@ -57,14 +57,20 @@ once something asks for it.
 
 The VD1 films in **H.265** at 2880×1620, fixed by the hardware (forcing H.264
 through the API is not supported on this model). By default the integration
-**transcodes to H.264 1080p**, because HomeKit, Alexa and most browsers refuse
-HEVC. Transcoding runs only while someone is watching, and uses VAAPI when
-`/dev/dri/renderD128` exists, software `libx264` otherwise (measured at 3.4×
-real time on two cores — a GPU is not required).
+**transcodes to H.264 and keeps the full 2880×1620**, because HomeKit, Alexa
+and most browsers refuse HEVC. Transcoding runs only while someone is
+watching, and uses VAAPI when `/dev/dri/renderD128` exists, software
+`libx264` otherwise — measured at 3.2× real time on two cores, so a GPU is
+not required.
 
-Both are configurable in the integration options. If you only ever watch in a
-browser with a working HEVC decoder, switch the codec to **copy**: the H.265
-frames are then repackaged as-is, at nearly zero CPU cost.
+Scaling down buys nothing: the same capture transcodes at 3.4× real time at
+1080p, because the bottleneck is decoding the 2880×1620 HEVC, not encoding.
+Pick **1080p** only for a player that insists on a standard resolution —
+Alexa and the Echo Show do.
+
+Codec and resolution are both in the integration options. If you only ever
+watch in a browser with a working HEVC decoder, switch the codec to **copy**:
+the H.265 frames are then repackaged as-is, at nearly zero CPU cost.
 
 ## Who can read the stream
 

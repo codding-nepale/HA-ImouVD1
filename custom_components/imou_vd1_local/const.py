@@ -23,14 +23,18 @@ DEFAULT_MAX_WAKES_PER_HOUR = 15
 CODEC_H264 = "h264"
 CODEC_COPY = "copy"
 DEFAULT_VIDEO_CODEC = CODEC_H264
-# Output resolution for the H.264 transcode. Alexa/Echo Show need a standard
-# resolution; 1080p is the compatible default and plenty for a door viewer.
+# Resolution de sortie du transcodage H.264. Par defaut : aucune reduction.
+# Mesure sur deux coeurs, a partir d'une capture reelle : 3,2x le temps reel
+# en pleine resolution contre 3,4x en 1080p -- le cout est le MEME, car le
+# goulot est le decodage HEVC du 2880x1620, et se passer du redimensionnement
+# compense l'encodage plus gros. Reduire n'a donc d'interet que pour un
+# lecteur exigeant une resolution standard : Alexa / Echo Show.
 RESOLUTIONS = {
     "full": None,
     "1080p": "1920:1080",
     "720p": "1280:720",
 }
-DEFAULT_RESOLUTION = "1080p"
+DEFAULT_RESOLUTION = "full"
 
 # Cloud
 CLOUD_HOST_DEFAULT = "openapi.easy4ip.com"
