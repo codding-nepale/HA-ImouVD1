@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import struct
 import time
@@ -112,6 +113,9 @@ class VD1Stream:
         self._tls_off = tls_off
 
         self._subscribers: set[asyncio.Queue[bytes | None]] = set()
+        # Subset of _subscribers that counts as "someone is watching". Taps
+        # (the snapshot grabber) read the stream without keeping it alive.
+        self._viewers: set[asyncio.Queue[bytes | None]] = set()
         self._lock = asyncio.Lock()
         self._ffmpeg: asyncio.subprocess.Process | None = None
         self._pump: asyncio.Task | None = None
@@ -123,6 +127,10 @@ class VD1Stream:
         self._wake_started = 0.0
         self._streaming = False
         self._closed = False
+        self._progress = 0.0
+        self._progress_target = 0.0
+        self._progress_expected = 1.0
+        self._progress_at = 0.0
 
     @property
     def is_waking(self) -> bool:
@@ -132,15 +140,33 @@ class VD1Stream:
     def is_streaming(self) -> bool:
         return self._streaming
 
+    def _mark(self, value: float, target: float, expected: float) -> None:
+        """Record a real milestone, and the ceiling to creep toward next."""
+        self._progress = value
+        self._progress_target = target
+        self._progress_expected = max(expected, 0.1)
+        self._progress_at = time.monotonic()
+
     @property
     def wake_progress(self) -> int:
-        """0-99 % loading progress while waking (100 only once streaming)."""
-        if self._streaming:
+        """0-99 % loading progress while starting up (100 once pictures flow).
+
+        Driven by the milestones the start-up actually passes — TLS setting,
+        cloud wake-up, port opening, local connection, ffmpeg probe — and
+        between two of them it creeps asymptotically toward the next one. So
+        it always moves, never stalls on a single number, and never overtakes
+        a step that has not happened yet.
+        """
+        if self._progress >= 100:
             return 100
         if not self._waking:
             return 0
-        elapsed = time.monotonic() - self._wake_started
-        return max(1, min(99, int(elapsed / WAKE_EXPECTED * 100)))
+        elapsed = time.monotonic() - self._progress_at
+        # 1 - e^-t : reaches 63 % of the gap at the expected duration, then
+        # keeps closing in without ever arriving. A slow step still moves.
+        ratio = 1.0 - math.exp(-elapsed / self._progress_expected)
+        value = self._progress + (self._progress_target - self._progress) * ratio
+        return max(1, min(99, int(value)))
 
     @property
     def active(self) -> bool:
@@ -150,19 +176,32 @@ class VD1Stream:
     def content_type(self) -> str:
         return "video/mp2t"
 
-    async def subscribe(self):
-        """Async generator of MPEG-TS bytes for one HTTP client."""
+    async def subscribe(self, keepalive: bool = True):
+        """Async generator of MPEG-TS bytes for one HTTP client.
+
+        `keepalive=False` marks a **tap**: a reader that takes whatever is
+        already flowing but never starts the pipeline and never holds it open.
+        The snapshot grabber uses it. Without that distinction a dashboard
+        thumbnail — which refreshes every few seconds, faster than the
+        cool-down — cancels the shutdown timer on every refresh, and the
+        peephole stays awake for as long as anyone has the page open.
+        """
         queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_MAX)
         async with self._lock:
-            if self._cooldown_task:
-                self._cooldown_task.cancel()
-                self._cooldown_task = None
+            if not keepalive and self._ffmpeg is None:
+                return  # nothing to tap, and a tap must never wake the device
+            if keepalive:
+                if self._cooldown_task:
+                    self._cooldown_task.cancel()
+                    self._cooldown_task = None
+                self._viewers.add(queue)
             self._subscribers.add(queue)
             if self._ffmpeg is None:
                 try:
                     await self._start()
                 except Exception as exc:  # noqa: BLE001
                     self._subscribers.discard(queue)
+                    self._viewers.discard(queue)
                     _LOGGER.warning("VD1: could not start stream: %s", exc)
                     raise
         try:
@@ -174,11 +213,18 @@ class VD1Stream:
         finally:
             async with self._lock:
                 self._subscribers.discard(queue)
+                was_viewer = queue in self._viewers
+                self._viewers.discard(queue)
                 if (
-                    not self._subscribers
+                    not self._viewers
                     and self._cooldown_task is None
                     and not self._closed
                 ):
+                    if was_viewer:
+                        _LOGGER.debug(
+                            "VD1: last viewer left, sleeping in %.0f s",
+                            self._cooldown,
+                        )
                     self._cooldown_task = self._loop.create_task(
                         self._cooldown_then_stop()
                     )
@@ -242,13 +288,15 @@ class VD1Stream:
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.sleep(self._cooldown)
             async with self._lock:
-                if not self._subscribers:
+                # Taps don't count: only a real viewer defers the sleep.
+                if not self._viewers:
                     await self._stop()
 
     async def _start(self) -> None:
         self._waking = True
         self._wake_started = time.monotonic()
         self._streaming = False
+        self._mark(1, 12, 2.0)  # reglage TLS cote cloud
         if self._tls_off is not None:
             with contextlib.suppress(Exception):
                 await self._tls_off()
@@ -256,10 +304,16 @@ class VD1Stream:
         if await self._is_sleeping():
             if not self._wake_gate():
                 self._waking = False
+                self._mark(0, 0, 1.0)
                 raise RuntimeError("wake-up rate limit reached")
             _LOGGER.debug("VD1 asleep: waking up")
+            self._mark(12, 28, 3.0)  # appel de reveil
             await self._waker()
+            self._mark(28, 68, WAKE_EXPECTED)  # ouverture du port, mesure ~6 s
             await self._await_port()
+        else:
+            self._mark(12, 68, 1.0)  # deja eveille : l'etape saute
+        self._mark(68, 86, 4.0)  # connexion Digest locale
 
         host = await self._host_getter()
         password = await self._password_getter()
@@ -339,6 +393,15 @@ class VD1Stream:
                 chunk = await proc.stdout.read(32768)
                 if not chunk:
                     break
+                if not self._streaming:
+                    # First picture out: only now is the loading screen done.
+                    self._waking = False
+                    self._streaming = True
+                    self._mark(100, 100, 1.0)
+                    _LOGGER.debug(
+                        "VD1: first frames out after %.1f s",
+                        time.monotonic() - self._wake_started,
+                    )
                 for queue in list(self._subscribers):
                     if queue.full():
                         with contextlib.suppress(asyncio.QueueEmpty):
@@ -381,8 +444,9 @@ class VD1Stream:
             return
         keepalive_task = self._loop.create_task(self._keepalive(writer, host))
         _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
-        self._waking = False
-        self._streaming = True
+        # Still "waking": the loading screen must stay up until pictures are
+        # really coming out of ffmpeg, not merely until the socket is open.
+        self._mark(86, 98, 2.0)  # sonde d'entree ffmpeg, mesure 1,9 s
         buffer = bytearray()
         try:
             while self._ffmpeg is ffmpeg:
@@ -500,6 +564,7 @@ class VD1Stream:
     async def _stop(self) -> None:
         self._waking = False
         self._streaming = False
+        self._mark(0, 0, 1.0)
         if self._pump:
             self._pump.cancel()
             self._pump = None
@@ -530,4 +595,5 @@ class VD1Stream:
             if self._cooldown_task:
                 self._cooldown_task.cancel()
             self._subscribers.clear()
+            self._viewers.clear()
             await self._stop()

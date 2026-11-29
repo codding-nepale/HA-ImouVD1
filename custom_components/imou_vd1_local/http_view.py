@@ -65,9 +65,12 @@ class VD1StreamView(HomeAssistantView):
         # worker sit on a dead connection until its 30 s budget ran out
         # ("Immediate exit requested"). A failure now surfaces as a plain 503,
         # which the consumer reports immediately and legibly.
+        # "?tap=1" is the snapshot grabber: it reads along, but must not wake
+        # the peephole nor keep it from going back to sleep.
+        keepalive = request.query.get("tap") != "1"
         response: web.StreamResponse | None = None
         try:
-            async for chunk in self._stream.subscribe():
+            async for chunk in self._stream.subscribe(keepalive=keepalive):
                 if response is None:
                     response = web.StreamResponse()
                     response.content_type = self._stream.content_type

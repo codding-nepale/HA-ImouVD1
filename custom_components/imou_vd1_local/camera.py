@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import logging
 import subprocess
+import time
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -20,6 +21,16 @@ from .entity import VD1Entity
 
 _LOGGER = logging.getLogger(__name__)
 SNAPSHOT_INTERVAL = timedelta(seconds=15)
+# Home Assistant asks for a still this often when it serves the camera as a
+# still stream. Twice a second is what turns the loading screen into an
+# animation instead of a frozen picture.
+FRAME_INTERVAL = 0.5
+# Lower bound between two real frame grabs, each of which spawns ffmpeg.
+GRAB_INTERVAL = 5.0
+# The loading screen is drawn at this width: it is redrawn twice a second, and
+# re-encoding a 2880-pixel-wide JPEG that often would cost far more than it is
+# worth for a placeholder.
+OVERLAY_WIDTH = 1280
 
 
 async def async_setup_entry(
@@ -36,6 +47,7 @@ class VD1Camera(VD1Entity, Camera):
 
     _attr_name = None
     _attr_supported_features = CameraEntityFeature.STREAM
+    _attr_frame_interval = FRAME_INTERVAL
 
     def __init__(self, runtime: VD1Runtime) -> None:
         VD1Entity.__init__(self, runtime.coordinator)
@@ -43,6 +55,11 @@ class VD1Camera(VD1Entity, Camera):
         self._runtime = runtime
         self._attr_unique_id = f"{runtime.coordinator.device_id}_camera"
         self._last_image: bytes | None = None
+        self._last_grab = 0.0
+        # Blurred backdrop of the loading screen, kept between frames: it only
+        # changes when a new picture is saved.
+        self._overlay_src: bytes | None = None
+        self._overlay_base = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -54,8 +71,9 @@ class VD1Camera(VD1Entity, Camera):
 
     async def _snapshot(self, _now) -> None:
         if self._runtime.stream.is_streaming:
+            self._last_grab = time.monotonic()
             frame = await self.hass.async_add_executor_job(
-                self._grab_frame, self._runtime.stream_url
+                self._grab_frame, f"{self._runtime.stream_url}?tap=1"
             )
             if frame:
                 self._last_image = frame
@@ -82,22 +100,27 @@ class VD1Camera(VD1Entity, Camera):
     ) -> bytes | None:
         """Still image. Never wakes the device.
 
-        - streaming: grab a fresh frame and save it;
-        - waking: show the last frame with the loading percentage;
-        - idle: show the last saved frame.
+        - waking: the loading screen, redrawn on every call so it animates;
+        - streaming: the saved frame, refreshed at most every GRAB_INTERVAL;
+        - idle: the last saved frame.
+
+        Home Assistant calls this twice a second while it serves the still
+        stream, so nothing here may spawn a process on every call.
         """
         stream = self._runtime.stream
-        if stream.is_streaming:
-            frame = await self.hass.async_add_executor_job(
-                self._grab_frame, self._runtime.stream_url
-            )
-            if frame:
-                self._last_image = frame
-            return self._last_image
         if stream.is_waking:
             return await self.hass.async_add_executor_job(
                 self._overlay, self._last_image, stream.wake_progress
             )
+        if stream.is_streaming:
+            now = time.monotonic()
+            if now - self._last_grab >= GRAB_INTERVAL:
+                self._last_grab = now
+                frame = await self.hass.async_add_executor_job(
+                    self._grab_frame, f"{self._runtime.stream_url}?tap=1"
+                )
+                if frame:
+                    self._last_image = frame
         return self._last_image
 
     @staticmethod
@@ -121,26 +144,55 @@ class VD1Camera(VD1Entity, Camera):
         except (subprocess.TimeoutExpired, OSError):
             return None
 
-    @staticmethod
-    def _overlay(last_image: bytes | None, percent: int) -> bytes | None:
-        """Draw the loading percentage over the last frame (or a dark frame)."""
-        try:
-            from PIL import Image, ImageDraw, ImageFilter
-        except ImportError:
-            return last_image
+    def _backdrop(self, last_image: bytes | None):
+        """Blurred, darkened, downscaled backdrop — built once, then reused.
+
+        Rebuilding this on every frame would mean decoding, blurring and
+        rescaling a 2880×1620 JPEG twice a second. It only changes when a new
+        picture is saved, so it is cached against the bytes it came from.
+        """
+        from PIL import Image, ImageFilter
+
+        if self._overlay_base is not None and self._overlay_src is last_image:
+            return self._overlay_base
 
         if last_image:
             base = Image.open(io.BytesIO(last_image)).convert("RGB")
+            if base.width > OVERLAY_WIDTH:
+                height = round(base.height * OVERLAY_WIDTH / base.width)
+                base = base.resize((OVERLAY_WIDTH, height), Image.BILINEAR)
             base = base.filter(ImageFilter.GaussianBlur(6))
-            overlay = Image.new("RGB", base.size, (0, 0, 0))
-            base = Image.blend(base, overlay, 0.45)
+            base = Image.blend(base, Image.new("RGB", base.size, (0, 0, 0)), 0.45)
         else:
-            base = Image.new("RGB", (1280, 720), (18, 18, 18))
+            base = Image.new("RGB", (OVERLAY_WIDTH, OVERLAY_WIDTH * 9 // 16), (18, 18, 18))
 
-        draw = ImageDraw.Draw(base)
-        w, h = base.size
+        self._overlay_src = last_image
+        self._overlay_base = base
+        return base
+
+    def _overlay(self, last_image: bytes | None, percent: int) -> bytes | None:
+        """The loading screen: percentage, progress bar, and a spinning arc.
+
+        The arc is driven by the clock rather than by the percentage, so the
+        screen keeps moving through a step that takes its time — a stalled
+        number on a still picture reads as a freeze, not as waiting.
+        """
+        try:
+            from PIL import Image, ImageDraw
+        except ImportError:
+            return last_image
+
+        try:
+            base = self._backdrop(last_image)
+        except Exception:  # noqa: BLE001 - a corrupt saved frame must not break the view
+            base = Image.new("RGB", (OVERLAY_WIDTH, OVERLAY_WIDTH * 9 // 16), (18, 18, 18))
+
+        img = base.copy()
+        draw = ImageDraw.Draw(img)
+        w, h = img.size
+        orange = (232, 147, 19)  # Imou brand orange
+
         text = f"{percent}%"
-        # Scale the text to the frame without bundling a font.
         try:
             from PIL import ImageFont
 
@@ -149,25 +201,37 @@ class VD1Camera(VD1Entity, Camera):
             font = None
         bbox = draw.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        cx, cy = w / 2, h / 2
         draw.text(
-            ((w - tw) / 2, (h - th) / 2 - bbox[1]),
-            text,
-            fill=(255, 255, 255),
-            font=font,
-        )
-        # Thin progress bar under the number.
-        bar_w = int(w * 0.5)
-        bx = (w - bar_w) // 2
-        by = int(h * 0.72)
-        draw.rounded_rectangle(
-            [bx, by, bx + bar_w, by + 10], radius=5, fill=(70, 70, 70)
-        )
-        draw.rounded_rectangle(
-            [bx, by, bx + int(bar_w * percent / 100), by + 10],
-            radius=5,
-            fill=(232, 147, 19),  # Imou brand orange
+            (cx - tw / 2, cy - th / 2 - bbox[1]), text, fill=(255, 255, 255), font=font
         )
 
+        # Arc turning at one revolution per second, independent of progress.
+        radius = h * 0.30  # large enough to ring the number, not cross it
+        start = (time.monotonic() * 360) % 360
+        draw.arc(
+            [cx - radius, cy - radius, cx + radius, cy + radius],
+            start=start,
+            end=start + 90,
+            fill=orange,
+            width=max(3, int(h * 0.012)),
+        )
+
+        bar_w = int(w * 0.5)
+        bx = int(cx - bar_w / 2)
+        by = int(h * 0.80)
+        thickness = max(6, int(h * 0.014))
+        draw.rounded_rectangle(
+            [bx, by, bx + bar_w, by + thickness], radius=thickness // 2,
+            fill=(70, 70, 70),
+        )
+        filled = int(bar_w * max(0, min(100, percent)) / 100)
+        if filled > 0:
+            draw.rounded_rectangle(
+                [bx, by, bx + filled, by + thickness], radius=thickness // 2,
+                fill=orange,
+            )
+
         buf = io.BytesIO()
-        base.save(buf, format="JPEG", quality=80)
+        img.save(buf, format="JPEG", quality=80)
         return buf.getvalue()

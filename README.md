@@ -53,6 +53,19 @@ battery drains, and every failed reconnection wakes it again. It also makes
 go2rtc's `preload.enable` call time out, because this stream only comes up
 once something asks for it.
 
+## Going back to sleep
+
+The peephole sleeps a few seconds after the **last viewer** disconnects. Only
+real viewers count — Home Assistant's stream worker and go2rtc. The thumbnail
+refresher reads the stream as a *tap*: it takes whatever is already flowing,
+never starts the pipeline and never defers the sleep. Otherwise a dashboard
+left open, refreshing its thumbnail every few seconds, would reset the
+shutdown timer forever and the peephole would never sleep.
+
+The delay is the **cool-down** in the integration options (10 s by default).
+Expect up to half a minute on top, which is go2rtc and Home Assistant letting
+go of their own ends.
+
 ## Video format
 
 The VD1 films in **H.265** at 2880×1620, fixed by the hardware (forcing H.264
@@ -80,13 +93,27 @@ Home Assistant writes that URL into its logs, so the token travels wherever
 your logs go; the local-only check is what keeps a leaked token useless from
 the internet. Restarting Home Assistant issues a new token.
 
-## Installation (HACS custom repository)
+## Installation
+
+[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=codding-nepale&repository=HA-ImouVD1&category=integration)
+
+The button opens this repository straight in HACS on your own instance — click
+it, then **Download**.
+
+<details>
+<summary>By hand, if the button does not work</summary>
 
 1. HACS → menu → *Custom repositories* → add
-   `https://github.com/codding-nepale/imou-vd1-local`, category *Integration*.
-2. Install "Imou VD1 (local)", restart Home Assistant.
-3. *Settings → Devices & Services → Add Integration* → Imou VD1.
-4. Enter App ID, App Secret, pick the data center, then the VD1.
+   `https://github.com/codding-nepale/HA-ImouVD1`, category *Integration*.
+2. Download "Imou VD1 (local)".
+
+</details>
+
+Then, in both cases:
+
+1. Restart Home Assistant.
+2. *Settings → Devices & Services → Add Integration* → Imou VD1.
+3. Enter App ID, App Secret, pick the data center, then the VD1.
 
 ## License
 
