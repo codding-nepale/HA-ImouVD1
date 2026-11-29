@@ -189,8 +189,20 @@ class VD1HlsManager:
         await self.async_reap()
 
     async def async_open(self) -> str:
-        """Start a session and return the path to its playlist."""
+        """The path to a playlist, reusing a live session when there is one.
+
+        An assistant that cannot play yet simply asks again, every forty
+        seconds or so. Answering each attempt with a brand-new session spent
+        an encoder on every retry and, worse, retired the session it was
+        perhaps still fetching — so each attempt destroyed the one before
+        it. One warm session serves them all.
+        """
         await self.async_reap()
+        for session in self._sessions.values():
+            if not session.expired:
+                session.touch()
+                _LOGGER.debug("VD1: reusing the live HLS session")
+                return f"{self._base}/hls/{session.id}/{PLAYLIST}"
         while len(self._sessions) >= MAX_SESSIONS:
             oldest = min(self._sessions.values(), key=lambda item: item.born)
             self._sessions.pop(oldest.id, None)
@@ -260,6 +272,12 @@ class VD1HlsView(HomeAssistantView):
         if path is None:
             raise web.HTTPNotFound
         live.touch()
+        _LOGGER.debug(
+            "VD1: HLS %s fetched by %s (%s)",
+            filename,
+            request.remote,
+            request.headers.get("User-Agent", "no agent")[:70],
+        )
 
         loop = asyncio.get_running_loop()
         try:
