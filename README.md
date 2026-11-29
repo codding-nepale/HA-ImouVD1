@@ -13,7 +13,7 @@ draining the battery.
 
 | Function | Path |
 |---|---|
-| **Live video** | 100% local (port 8086, H.265, never through the cloud) |
+| **Live video** | 100% local (port 8086, H.265 from the device, never through the cloud) |
 | **Wake-up** | Imou cloud (one API call per viewing — the only possible path on this hardware) |
 | **Events** (doorbell, motion) | Cloud push to a Home Assistant webhook |
 | **Status, battery** | Cloud read, every 30 min |
@@ -34,8 +34,8 @@ viewing, negligible against the monthly free tier.
 
 ## Entities
 
-- **Camera** — the local live view (H.265 served as-is; see below about
-  browsers).
+- **Camera** — the local live view (H.264 1080p by default; see *Video
+  format* below).
 - **Sensors** — status (`online`/`sleep`/`offline`), battery, wake-ups over
   the rolling hour (diagnostic).
 - **Buttons** — Wake now, Reboot.

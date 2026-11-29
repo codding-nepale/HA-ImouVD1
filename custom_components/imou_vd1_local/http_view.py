@@ -1,9 +1,10 @@
 """HTTP view that serves the local MPEG-TS stream to go2rtc / HA's stream.
 
-The URL carries an unguessable token (the view is unauthenticated so that the
-stream worker and go2rtc can fetch it internally). The HTTP connection is the
-viewer lifecycle: it opens the pipeline on connect and releases it on
-disconnect, after which the device sleeps.
+The URL carries an unguessable token and the view skips Home Assistant's
+authentication, so that the stream worker and go2rtc can fetch it internally;
+callers from outside the local network are refused regardless of the token.
+The HTTP connection is the viewer lifecycle: it opens the pipeline on connect
+and releases it on disconnect, after which the device sleeps.
 """
 
 from __future__ import annotations
