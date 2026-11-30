@@ -67,8 +67,18 @@ PROP_TLS = "network.service.tls"
 # Intervalle de rafraichissement cloud (frugal : voir budget quota du design)
 CLOUD_POLL_MINUTES = 30
 
-# Delai de reveil mesure (a couvrir par l'ecran de chargement)
-WAKE_TIMEOUT = 30
+# Delai de reveil mesure (a couvrir par l'ecran de chargement). Mesure
+# reelle : 6 a 10 s. Vingt secondes laissent de la marge sans pouvoir, a
+# elles seules, epuiser le budget du lecteur.
+WAKE_TIMEOUT = 20
+# Ouverture du flux local une fois le port la : deux connexions TCP et un
+# Digest, avec reprises.
+CONNECT_TIMEOUT = 12
+# Au-dela, personne n'attend plus. Le worker de Home Assistant abandonne a
+# 30 s (stream.const.SOURCE_TIMEOUT) sur un silence, en journalisant un
+# opaque « Immediate exit requested » puis en reessayant sans fin. Mieux
+# vaut rendre la main avant lui, avec un 503 qui se lit.
+FIRST_CHUNK_BUDGET = 25.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

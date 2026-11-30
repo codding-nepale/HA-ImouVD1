@@ -30,6 +30,7 @@ import time
 from collections import deque
 
 from .const import (
+    CONNECT_TIMEOUT,
     LOCAL_USER,
     PREWARM_GRACE,
     PREWARM_TIMEOUT,
@@ -525,7 +526,7 @@ class VD1Stream:
 
     async def _connect_stream(self, host: str, password: str):
         last_exc: Exception | None = None
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + CONNECT_TIMEOUT
         while time.monotonic() < deadline:
             try:
                 reader, writer = await asyncio.open_connection(host, VIDEO_PORT)

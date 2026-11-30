@@ -17,7 +17,7 @@ import logging
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 
-from .const import PROBE_ANALYZEDURATION, PROBE_SIZE
+from .const import FIRST_CHUNK_BUDGET, PROBE_ANALYZEDURATION, PROBE_SIZE
 from .local_stream import QUEUE_MAX, VD1Stream
 
 _LOGGER = logging.getLogger(__name__)
@@ -198,14 +198,39 @@ class VD1StreamView(HomeAssistantView):
         keepalive = request.query.get("tap") != "1"
         response: web.StreamResponse | None = None
         try:
-            async for chunk in self._stream.subscribe(keepalive=keepalive):
-                if response is None:
-                    response = web.StreamResponse()
-                    response.content_type = self._stream.content_type
-                    await response.prepare(request)
-                await response.write(chunk)
+            async with contextlib.aclosing(
+                self._stream.subscribe(keepalive=keepalive)
+            ) as chunks:
+                # Give up before the reader does. A cold start that drags on —
+                # a peephole slow to wake, a local connection that will not
+                # open — used to leave this silent past the thirty seconds
+                # Home Assistant's worker allows, which it reports as an
+                # opaque "Immediate exit requested" and then retries, forever.
+                # Answering 503 first says what happened, and backs it off
+                # just the same.
+                try:
+                    async with asyncio.timeout(FIRST_CHUNK_BUDGET):
+                        first = await anext(chunks)
+                except (TimeoutError, StopAsyncIteration):
+                    _LOGGER.warning(
+                        "VD1: no video within %.0f s, giving up before the "
+                        "reader does",
+                        FIRST_CHUNK_BUDGET,
+                    )
+                    raise web.HTTPServiceUnavailable(
+                        text="VD1 stream did not start in time"
+                    ) from None
+
+                response = web.StreamResponse()
+                response.content_type = self._stream.content_type
+                await response.prepare(request)
+                await response.write(first)
+                async for chunk in chunks:
+                    await response.write(chunk)
         except (ConnectionResetError, ConnectionError):
             pass
+        except web.HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("VD1 stream view ended: %s", exc)
 
