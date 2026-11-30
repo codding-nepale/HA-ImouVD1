@@ -140,6 +140,12 @@ class VD1Stream:
         self._progress_target = 0.0
         self._progress_expected = 1.0
         self._progress_at = 0.0
+        self._phase = "idle"
+
+    @property
+    def phase(self) -> str:
+        """Where the start-up has got to, in words."""
+        return self._phase
 
     @property
     def is_waking(self) -> bool:
@@ -149,8 +155,14 @@ class VD1Stream:
     def is_streaming(self) -> bool:
         return self._streaming
 
-    def _mark(self, value: float, target: float, expected: float) -> None:
-        """Record a real milestone, and the ceiling to creep toward next."""
+    def _mark(
+        self, value: float, target: float, expected: float, phase: str = ""
+    ) -> None:
+        """Record a real milestone, the ceiling to creep toward, and where
+        the start-up has got to — so a failure can name the step it died on
+        instead of just reporting that nothing came out."""
+        if phase:
+            self._phase = phase
         self._progress = value
         self._progress_target = target
         self._progress_expected = max(expected, 0.1)
@@ -311,7 +323,7 @@ class VD1Stream:
         self._wake_started = time.monotonic()
         self._streaming = False
         self._synced = False  # each run re-joins the stream mid-flight
-        self._mark(1, 12, 2.0)  # reglage TLS cote cloud
+        self._mark(1, 12, 2.0, "setting up the cloud side")
 
         # The peephole's own port is the free, truthful test of whether it is
         # awake. The cloud status is polled every 30 minutes, so it still
@@ -330,22 +342,22 @@ class VD1Stream:
 
         if awake:
             _LOGGER.debug("VD1 already awake: no wake-up call spent")
-            self._mark(12, 68, 1.0)
+            self._mark(12, 68, 1.0, "already awake")
         elif await self._is_sleeping():
             if not self._wake_gate():
                 self._waking = False
                 self._mark(0, 0, 1.0)
                 raise RuntimeError("wake-up rate limit reached")
             _LOGGER.debug("VD1 asleep: waking up")
-            self._mark(12, 28, 3.0)  # appel de reveil
+            self._mark(12, 28, 3.0, "asking the cloud to wake the peephole")
             await self._waker()
-            self._mark(28, 68, WAKE_EXPECTED)  # ouverture du port, mesure ~6 s
+            self._mark(28, 68, WAKE_EXPECTED, "waiting for the peephole to open its port")
             await self._await_port()
         else:
             # Cloud says online but the port is shut: let the connection
             # retries below sort it out rather than spend a wake-up.
             self._mark(12, 68, 1.0)
-        self._mark(68, 86, 4.0)  # connexion Digest locale
+        self._mark(68, 86, 4.0, "opening the local stream")
 
         host = await self._host_getter()
         password = await self._password_getter()
@@ -448,7 +460,7 @@ class VD1Stream:
                     # First picture out: only now is the loading screen done.
                     self._waking = False
                     self._streaming = True
-                    self._mark(100, 100, 1.0)
+                    self._mark(100, 100, 1.0, "streaming")
                     _LOGGER.debug(
                         "VD1: first frames out after %.1f s",
                         time.monotonic() - self._wake_started,
@@ -505,7 +517,7 @@ class VD1Stream:
         _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
         # Still "waking": the loading screen must stay up until pictures are
         # really coming out of ffmpeg, not merely until the socket is open.
-        self._mark(86, 98, 2.0)  # sonde d'entree ffmpeg, mesure 1,9 s
+        self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
         buffer = bytearray()
         try:
             while self._ffmpeg is ffmpeg:
@@ -649,7 +661,7 @@ class VD1Stream:
     async def _stop(self) -> None:
         self._waking = False
         self._streaming = False
-        self._mark(0, 0, 1.0)
+        self._mark(0, 0, 1.0, "stopped")
         if self._pump:
             self._pump.cancel()
             self._pump = None

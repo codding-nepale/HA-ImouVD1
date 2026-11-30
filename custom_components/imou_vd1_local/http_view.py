@@ -214,8 +214,10 @@ class VD1StreamView(HomeAssistantView):
                 except (TimeoutError, StopAsyncIteration):
                     _LOGGER.warning(
                         "VD1: no video within %.0f s, giving up before the "
-                        "reader does",
+                        "reader does; stalled while %s (%d%%)",
                         FIRST_CHUNK_BUDGET,
+                        self._stream.phase,
+                        self._stream.wake_progress,
                     )
                     raise web.HTTPServiceUnavailable(
                         text="VD1 stream did not start in time"
