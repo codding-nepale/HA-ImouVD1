@@ -95,6 +95,10 @@ RECONNECT_PAUSE = 2.0
 # remet seul d'une entree en plein groupe d'images, bruyamment mais
 # surement, alors qu'un garde qui ne s'ouvre jamais fige le direct.
 KEYFRAME_WAIT_MAX = 6.0
+# Apres une reprise, ffmpeg doit retrouver une image cle avant de sortir
+# quoi que ce soit : lui laisser le temps plutot que de le tuer en plein
+# travail, tout en gardant une borne pour le cas ou il ne reviendrait pas.
+RECONNECT_GRACE = 25.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

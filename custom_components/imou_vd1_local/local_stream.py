@@ -33,6 +33,7 @@ from .const import (
     CONNECT_TIMEOUT,
     RECONNECT_BUDGET,
     KEYFRAME_WAIT_MAX,
+    RECONNECT_GRACE,
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
     LOCAL_USER,
@@ -168,6 +169,7 @@ class VD1Stream:
         self._reconnecting = False
         self._session_id = ""
         self._sync_since = 0.0
+        self._stall_grace = 0.0
 
     @property
     def phase(self) -> str:
@@ -366,7 +368,6 @@ class VD1Stream:
         self._wake_started = time.monotonic()
         self._streaming = False
         self._synced = False  # each run re-joins the stream mid-flight
-        self._sync_since = time.monotonic()
         self._mark(1, 12, 2.0, "setting up the cloud side")
 
         # The peephole's own port is the free, truthful test of whether it is
@@ -508,6 +509,8 @@ class VD1Stream:
                 if not chunk:
                     break
                 self._last_output = time.monotonic()
+                self._stall_grace = 0.0
+                self._reconnecting = False
                 if not self._streaming:
                     # First picture out: only now is the loading screen done.
                     self._waking = False
@@ -539,7 +542,7 @@ class VD1Stream:
         """End a run whose source went quiet, rather than freeze on it."""
         while self._ffmpeg is proc:
             await asyncio.sleep(2)
-            if not self._streaming or self._reconnecting:
+            if not self._streaming or time.monotonic() < self._stall_grace:
                 continue
             quiet = time.monotonic() - self._last_output
             if quiet > STALL_TIMEOUT:
@@ -617,9 +620,13 @@ class VD1Stream:
                 continue
 
             opened = True
-            self._reconnecting = False
             self._last_output = time.monotonic()
+            self._stall_grace = time.monotonic() + RECONNECT_GRACE
             keepalive_task = self._loop.create_task(self._keepalive(writer, host))
+            # The ceiling on the keyframe gate runs from here, not from the
+            # start of the wake-up: a wake that takes ten seconds would
+            # otherwise have spent it before a single byte arrived.
+            self._sync_since = time.monotonic()
             _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
             # Still "waking" on the first pass: the loading screen must stay
             # up until pictures really come out of ffmpeg, not merely until
