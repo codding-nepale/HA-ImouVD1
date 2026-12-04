@@ -294,16 +294,32 @@ class VD1Stream:
             return False
 
     async def _prewarm_run(self, result: asyncio.Future[bool], grace: float) -> None:
-        """Hold one internal subscription until data flows, then let go."""
-        end: float | None = None
+        """Hold one internal subscription until data flows, then let go.
+
+        Bounded on purpose. Waiting here forever would keep a viewer on a
+        pipeline that never produced a picture, so the cool-down could never
+        fire, the dead pipeline was never torn down, and every later viewer
+        attached to the corpse — the stream sat at 98% for good.
+        """
         try:
             async with contextlib.aclosing(self.subscribe()) as chunks:
+                try:
+                    async with asyncio.timeout(PREWARM_TIMEOUT):
+                        await anext(chunks)
+                except (TimeoutError, StopAsyncIteration):
+                    _LOGGER.debug(
+                        "VD1: warm-up gave up after %.0f s, releasing the stream",
+                        PREWARM_TIMEOUT,
+                    )
+                    return
+                if not result.done():
+                    result.set_result(True)
+                end = time.monotonic() + grace
                 async for _chunk in chunks:
-                    if not result.done():
-                        result.set_result(True)
-                        end = time.monotonic() + grace
-                    if end is not None and time.monotonic() >= end:
+                    if time.monotonic() >= end:
                         break
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("VD1: warm-up stopped: %s", exc)
         finally:
@@ -477,6 +493,18 @@ class VD1Stream:
             for queue in list(self._subscribers):
                 with contextlib.suppress(asyncio.QueueFull):
                     queue.put_nowait(None)
+            # ffmpeg is done, so this pipeline is over. Say so, or every
+            # later viewer attaches to a process that stopped producing
+            # and waits out its own budget against a corpse.
+            if self._ffmpeg is proc:
+                self._loop.create_task(self._reset(proc))
+
+    async def _reset(self, proc: asyncio.subprocess.Process) -> None:
+        """Tear down a finished pipeline so the next viewer starts clean."""
+        async with self._lock:
+            if self._ffmpeg is proc:
+                _LOGGER.debug("VD1: pipeline ended, resetting")
+                await self._stop()
 
     async def _port_open(self, timeout: float = 2.0) -> bool:
         """Is the peephole serving? The free, instant test of being awake."""
