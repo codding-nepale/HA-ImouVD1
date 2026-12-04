@@ -7,7 +7,6 @@ import io
 import logging
 import subprocess
 import time
-from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -284,6 +283,15 @@ class VD1AssistantCamera(VD1Camera):
 
     It still appears under the integration's entities if you go looking, and
     that is where to unhide it should you ever want to watch it.
+
+    WebRTC is left attached on purpose. Home Assistant 2026.11 added
+    `Alexa.RTCSessionController`, and that is the interface an Echo Show
+    now uses for live view; Home Assistant advertises it only when this
+    entity's capabilities carry `StreamType.WEB_RTC`, which it reads once,
+    at discovery time. Suppressing the provider to force HLS left Alexa
+    holding `Alexa.CameraStreamController` alone: it asked for a playlist,
+    was handed a working one, and never once fetched it. The HLS session
+    below stays as the fallback for clients that do still read it.
     """
 
     # has_entity_name would prefix the device name, and there is no device
@@ -311,23 +319,6 @@ class VD1AssistantCamera(VD1Camera):
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         return await self._primary.async_camera_image(width, height)
-
-    async def async_refresh_providers(self, **kwargs: Any) -> None:
-        """Keep this entity on HLS by never attaching a WebRTC provider.
-
-        Home Assistant advertises WebRTC to Alexa whenever a provider such
-        as the bundled go2rtc can read the source, and an Echo Show then
-        prefers it. But WebRTC media is DTLS-SRTP over UDP: it never travels
-        through an HTTP tunnel, and go2rtc could only offer Alexa private
-        addresses plus a STUN reflection the router refuses. Negotiation
-        succeeded in 1.6 s and nothing ever connected.
-
-        Without a provider, StreamType.WEB_RTC drops out of this entity's
-        capabilities and Alexa falls back to HLS, which reaches us over the
-        very tunnel that already carries its directives. The main camera is
-        untouched and keeps WebRTC for the Home Assistant interface, where
-        the media stays on the local network.
-        """
 
     async def async_create_stream(self):
         """Hand out our own MPEG-TS playlist instead of Home Assistant's.
