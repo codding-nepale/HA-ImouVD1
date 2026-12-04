@@ -31,6 +31,8 @@ from collections import deque
 
 from .const import (
     CONNECT_TIMEOUT,
+    RECONNECT_BUDGET,
+    RECONNECT_PAUSE,
     STALL_TIMEOUT,
     LOCAL_USER,
     PREWARM_GRACE,
@@ -149,6 +151,7 @@ class VD1Stream:
         self._progress_at = 0.0
         self._phase = "idle"
         self._last_output = 0.0
+        self._reconnecting = False
 
     @property
     def phase(self) -> str:
@@ -514,7 +517,7 @@ class VD1Stream:
         """End a run whose source went quiet, rather than freeze on it."""
         while self._ffmpeg is proc:
             await asyncio.sleep(2)
-            if not self._streaming:
+            if not self._streaming or self._reconnecting:
                 continue
             quiet = time.monotonic() - self._last_output
             if quiet > STALL_TIMEOUT:
@@ -554,69 +557,107 @@ class VD1Stream:
         raise RuntimeError("VD1 did not open its port after wake-up")
 
     async def _pump_dhav(self, host: str, password: str) -> None:
-        try:
-            reader, writer = await self._connect_stream(host, password)
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.warning("VD1: could not open stream: %s", exc)
-            # Plaintext may be exactly what was missing: re-apply it next time.
-            self._tls_done = False
-            await self._stop()
-            return
+        """Feed ffmpeg from the peephole, and go back for more when it hangs up.
 
+        The peephole ends its own session after a minute or two, and then
+        refuses connections for a while before reopening. Tearing the run
+        down at that point left the viewer with a dead stream and sent every
+        retry at a device that was not answering yet. Reconnect instead, pick
+        up at the next keyframe, and keep the same encoder — the picture
+        holds still for a few seconds rather than going away.
+        """
         ffmpeg = self._ffmpeg
         if ffmpeg is None or ffmpeg.stdin is None:
             return
-        keepalive_task = self._loop.create_task(self._keepalive(writer, host))
-        _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
-        # Still "waking": the loading screen must stay up until pictures are
-        # really coming out of ffmpeg, not merely until the socket is open.
-        self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
-        buffer = bytearray()
-        try:
-            behind = False
-            while self._ffmpeg is ffmpeg:
-                chunk = await reader.read(65536)
-                if not chunk:
+
+        opened = False
+        deadline = 0.0
+        while self._ffmpeg is ffmpeg:
+            try:
+                reader, writer = await self._connect_stream(host, password)
+            except Exception as exc:  # noqa: BLE001
+                if not opened:
+                    _LOGGER.warning("VD1: could not open stream: %s", exc)
+                    # Plaintext may be exactly what was missing: re-apply it.
+                    self._tls_done = False
+                    await self._stop()
+                    return
+                if time.monotonic() > deadline:
+                    _LOGGER.warning(
+                        "VD1: the peephole would not take us back, ending the run"
+                    )
                     break
+                # Breathe between attempts. _connect_stream usually spends
+                # seconds of its own retrying, but when it fails outright this
+                # loop would otherwise spin flat out against a device that is
+                # deliberately not answering yet.
+                await asyncio.sleep(RECONNECT_PAUSE)
+                continue
 
-                # Never let ffmpeg's pace decide how fast we read. Waiting on
-                # drain() stopped us emptying the socket, the peephole's send
-                # window filled, and it dropped the session — the picture
-                # froze and the run had to be rebuilt. Read on regardless; if
-                # the encoder falls far enough behind, feed it nothing for a
-                # while and pick up again at the next keyframe.
-                pending = 0
+            opened = True
+            self._reconnecting = False
+            self._last_output = time.monotonic()
+            keepalive_task = self._loop.create_task(self._keepalive(writer, host))
+            _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
+            # Still "waking" on the first pass: the loading screen must stay
+            # up until pictures really come out of ffmpeg, not merely until
+            # the socket is open.
+            if not self._streaming:
+                self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
+            try:
+                await self._feed_from(reader, ffmpeg)
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("VD1: pump interrupted: %s", exc)
+            finally:
+                keepalive_task.cancel()
+                writer.close()
                 with contextlib.suppress(Exception):
-                    pending = ffmpeg.stdin.transport.get_write_buffer_size()
-                if pending > WRITE_BACKLOG_MAX:
-                    if not behind:
-                        _LOGGER.warning(
-                            "VD1: ffmpeg is %.1f MB behind; skipping frames to "
-                            "keep the session", pending / 1048576
-                        )
-                        behind = True
-                        buffer.clear()
-                    continue
-                if behind:
-                    behind = False
-                    self._synced = False  # resume cleanly on the next keyframe
-                    _LOGGER.debug("VD1: ffmpeg caught up, resyncing")
+                    await writer.wait_closed()
 
-                buffer += chunk
-                self._demux(buffer, ffmpeg.stdin)
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.debug("VD1: pump interrupted: %s", exc)
-        finally:
-            keepalive_task.cancel()
-            writer.close()
+            if self._ffmpeg is not ffmpeg or not self._viewers:
+                break
+            self._reconnecting = True
+            self._synced = False  # the next run starts at its own keyframe
+            deadline = time.monotonic() + RECONNECT_BUDGET
+            _LOGGER.debug("VD1: the peephole hung up, going back for more")
+
+        if self._ffmpeg is ffmpeg:
+            _LOGGER.debug("VD1: the peephole stopped sending, ending the run")
+            self._loop.create_task(self._reset(ffmpeg))
+
+    async def _feed_from(self, reader, ffmpeg) -> None:
+        """One connection's worth of pictures, until the peephole stops."""
+        buffer = bytearray()
+        behind = False
+        while self._ffmpeg is ffmpeg:
+            chunk = await reader.read(65536)
+            if not chunk:
+                return
+
+            # Never let ffmpeg's pace decide how fast we read. Waiting on
+            # drain() stopped us emptying the socket, the peephole's send
+            # window filled, and it dropped the session. Read on regardless;
+            # if the encoder falls far enough behind, feed it nothing for a
+            # while and pick up again at the next keyframe.
+            pending = 0
             with contextlib.suppress(Exception):
-                await writer.wait_closed()
-            # The peephole closes its session on its own after a while. ffmpeg
-            # would otherwise sit there with nothing coming in, still looking
-            # alive to every new viewer, and the picture would simply freeze.
-            if self._ffmpeg is ffmpeg:
-                _LOGGER.debug("VD1: the peephole stopped sending, ending the run")
-                self._loop.create_task(self._reset(ffmpeg))
+                pending = ffmpeg.stdin.transport.get_write_buffer_size()
+            if pending > WRITE_BACKLOG_MAX:
+                if not behind:
+                    _LOGGER.warning(
+                        "VD1: ffmpeg is %.1f MB behind; skipping frames to "
+                        "keep the session", pending / 1048576
+                    )
+                    behind = True
+                    buffer.clear()
+                continue
+            if behind:
+                behind = False
+                self._synced = False  # resume cleanly on the next keyframe
+                _LOGGER.debug("VD1: ffmpeg caught up, resyncing")
+
+            buffer += chunk
+            self._demux(buffer, ffmpeg.stdin)
 
     async def _connect_stream(self, host: str, password: str):
         last_exc: Exception | None = None

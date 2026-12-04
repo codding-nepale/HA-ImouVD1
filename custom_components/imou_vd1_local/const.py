@@ -83,6 +83,13 @@ FIRST_CHUNK_BUDGET = 25.0
 # sans un octet en sortie ne sont pas un creux : la source s'est tue, et
 # le pipeline doit etre demonte plutot que de figer l'image.
 STALL_TIMEOUT = 10.0
+# Quand le judas raccroche de lui-meme, il refuse les connexions pendant
+# un moment avant de rouvrir. On insiste pendant ce laps plutot que de
+# demonter le direct : le spectateur voit une image figee quelques
+# secondes au lieu d'un flux mort.
+RECONNECT_BUDGET = 90.0
+# Pause entre deux tentatives de reprise.
+RECONNECT_PAUSE = 2.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total
