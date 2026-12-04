@@ -105,6 +105,12 @@ RECONNECT_GRACE = 25.0
 # tombe et on bascule dessus : l'alimentation de ffmpeg ne s'interrompt
 # jamais, donc l'image non plus.
 SESSION_RENEW = 45.0
+# Le judas emet une image cle toutes les ~3,9 s. En basculant sur une
+# session fraiche au hasard du flux, le decodeur n'a rien d'exploitable
+# jusqu'a la suivante : c'est le gel de quatre a cinq secondes observe a
+# chaque relais. On laisse donc la nouvelle session murir jusqu'a son
+# image cle pendant que l'ancienne continue d'alimenter.
+PRIME_TIMEOUT = 10.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

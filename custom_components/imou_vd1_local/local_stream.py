@@ -34,6 +34,7 @@ from .const import (
     RECONNECT_BUDGET,
     KEYFRAME_WAIT_MAX,
     RECONNECT_GRACE,
+    PRIME_TIMEOUT,
     SESSION_RENEW,
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
@@ -640,6 +641,7 @@ class VD1Stream:
                 break
 
             replacement = None
+            head = b""
             if not cut:
                 # Still delivering: take the next session in hand before
                 # letting this one go, so nothing is ever unfed.
@@ -647,8 +649,34 @@ class VD1Stream:
                 with contextlib.suppress(Exception):
                     replacement = await self._open_session(host, password)
 
+                if replacement is not None:
+                    # Let it run up to its own keyframe while this one keeps
+                    # feeding. Switching anywhere else leaves the decoder
+                    # with four seconds of undecodable frames — the freeze at
+                    # every handover, and the flood of "Could not find ref
+                    # with POC" that came with it.
+                    primer = self._loop.create_task(self._prime(replacement[0]))
+                    cut = await self._feed_from(
+                        reader, ffmpeg, time.monotonic() + PRIME_TIMEOUT + 2,
+                        switch=primer,
+                    )
+                    if primer.done():
+                        head = primer.result()
+                    else:
+                        primer.cancel()
+                    if head:
+                        _LOGGER.debug(
+                            "VD1: handing over on a keyframe (%d bytes primed)",
+                            len(head),
+                        )
+                    else:
+                        _LOGGER.debug("VD1: no keyframe from the new session")
+
             await self._close_session(session)
             session = replacement
+            if session is not None and head:
+                with contextlib.suppress(Exception):
+                    ffmpeg.stdin.write(head)
             if session is None:
                 self._reconnecting = True
                 deadline = time.monotonic() + RECONNECT_BUDGET
@@ -683,7 +711,9 @@ class VD1Stream:
         with contextlib.suppress(Exception):
             await writer.wait_closed()
 
-    async def _feed_from(self, reader, ffmpeg, renew_at: float) -> bool:
+    async def _feed_from(
+        self, reader, ffmpeg, renew_at: float, switch=None
+    ) -> bool:
         """Pictures from one session. True if it was cut, False if it is due.
 
         Returning on the renewal deadline leaves the connection alive, so the
@@ -692,6 +722,8 @@ class VD1Stream:
         buffer = bytearray()
         behind = False
         while self._ffmpeg is ffmpeg:
+            if switch is not None and switch.done():
+                return False  # the replacement has reached its keyframe
             if time.monotonic() >= renew_at:
                 return False
             try:
@@ -814,21 +846,24 @@ class VD1Stream:
             pos = payload.find(DHAV_MAGIC, pos + 1)
         return None
 
-    def _demux(self, buffer: bytearray, out) -> None:
+    @staticmethod
+    def _strip_transport(buffer: bytearray) -> list[bytes]:
+        """Pull whole DHAV payloads out of the transport framing."""
+        payloads: list[bytes] = []
         while True:
             if bytes(buffer[:8]) == b"HTTP/1.1":
                 end = buffer.find(b"\r\n\r\n")
                 if end == -1:
-                    return
+                    return payloads
                 del buffer[: end + 4]
                 continue
             if len(buffer) < FRAME_HEADER:
-                return
+                return payloads
             if buffer[0] != FRAME_MARKER:
                 nxt = buffer.find(bytes([FRAME_MARKER]), 1)
                 if nxt == -1:
                     buffer.clear()
-                    return
+                    return payloads
                 del buffer[:nxt]
                 continue
             length = struct.unpack(">I", bytes(buffer[2:6]))[0]
@@ -836,18 +871,18 @@ class VD1Stream:
                 del buffer[:1]
                 continue
             if len(buffer) < FRAME_HEADER + length:
-                return
-            payload = bytes(buffer[FRAME_HEADER : FRAME_HEADER + length])
+                return payloads
+            payloads.append(bytes(buffer[FRAME_HEADER : FRAME_HEADER + length]))
             del buffer[: FRAME_HEADER + length]
 
+    def _demux(self, buffer: bytearray, out) -> None:
+        for payload in self._strip_transport(buffer):
             # We join a running stream, so the first frames usually belong to
             # a group of pictures whose I-frame is already gone. Handing them
             # to ffmpeg produces nothing but "Could not find ref with POC" and
             # "Error constructing the frame RPS" — hundreds of lines a second
             # — until the next I-frame arrives and the decoder recovers. So
-            # wait for that I-frame instead, and start there. Measured on the
-            # VD1: one every 3.9 s, so a few seconds at worst, spent behind
-            # the loading screen rather than on screen as broken pictures.
+            # wait for that I-frame instead, and start there.
             if not self._synced:
                 offset = self._keyframe_offset(payload)
                 if offset is None:
@@ -866,6 +901,33 @@ class VD1Stream:
 
             with contextlib.suppress(Exception):
                 out.write(payload)
+
+    async def _prime(self, reader) -> bytes:
+        """Let a fresh session run up to its first keyframe, and return it.
+
+        Switching to a new session at an arbitrary point leaves the decoder
+        with nothing it can use until the peephole's next I-frame, which is
+        close to four seconds away — the freeze seen at every handover. Read
+        the new session here while the old one keeps feeding, and hand back
+        its stream from the keyframe onward so the switch lands on a picture.
+        """
+        buffer = bytearray()
+        collected = bytearray()
+        deadline = time.monotonic() + PRIME_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=2.0)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                break
+            if not chunk:
+                break
+            buffer += chunk
+            for payload in self._strip_transport(buffer):
+                collected += payload
+            offset = self._keyframe_offset(bytes(collected))
+            if offset is not None:
+                return bytes(collected[offset:])
+        return b""
 
     async def _stop(self) -> None:
         self._waking = False
