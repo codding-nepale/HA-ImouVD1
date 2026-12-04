@@ -11,7 +11,7 @@ from typing import Any
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
@@ -31,7 +31,15 @@ SNAPSHOT_INTERVAL = timedelta(seconds=15)
 # Home Assistant asks for a still this often when it serves the camera as a
 # still stream. Twice a second is what turns the loading screen into an
 # animation instead of a frozen picture.
-FRAME_INTERVAL = 0.5
+# Four stills a second. At two the spinner jumped a hundred and eighty
+# degrees between frames, which reads as a freeze rather than a turn.
+FRAME_INTERVAL = 0.25
+# A turn every two seconds: forty-five degrees per frame at that rate,
+# slow enough to follow and fast enough to look alive.
+SPINNER_PERIOD = 2.0
+# While the peephole wakes, push the state this often so the interface
+# fetches a new picture even on the paths that only refresh on a change.
+WAKING_TICK = timedelta(milliseconds=500)
 # Lower bound between two real frame grabs, each of which spawns ffmpeg.
 GRAB_INTERVAL = 5.0
 # The loading screen is drawn at this width: it is redrawn twice a second, and
@@ -79,6 +87,17 @@ class VD1Camera(VD1Entity, Camera):
         self.async_on_remove(
             async_track_time_interval(self.hass, self._snapshot, SNAPSHOT_INTERVAL)
         )
+        # And keep the loading screen moving: some of the interface only asks
+        # for a new picture when the entity says something changed, so a
+        # still image would simply sit there.
+        self.async_on_remove(
+            async_track_time_interval(self.hass, self._tick_while_waking, WAKING_TICK)
+        )
+
+    @callback
+    def _tick_while_waking(self, _now) -> None:
+        if self._runtime.stream.is_waking:
+            self.async_write_ha_state()
 
     async def _snapshot(self, _now) -> None:
         if self._runtime.stream.is_streaming:
@@ -219,7 +238,7 @@ class VD1Camera(VD1Entity, Camera):
 
         # Arc turning at one revolution per second, independent of progress.
         radius = h * 0.24  # rings the number without reaching the bar
-        start = (time.monotonic() * 360) % 360
+        start = (time.monotonic() / SPINNER_PERIOD * 360) % 360
         draw.arc(
             [cx - radius, cy - radius, cx + radius, cy + radius],
             start=start,

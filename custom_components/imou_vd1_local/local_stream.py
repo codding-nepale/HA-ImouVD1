@@ -31,6 +31,7 @@ from collections import deque
 
 from .const import (
     CONNECT_TIMEOUT,
+    STALL_TIMEOUT,
     LOCAL_USER,
     PREWARM_GRACE,
     PREWARM_TIMEOUT,
@@ -46,7 +47,13 @@ PATH = "/live/realmonitor.xav?channel=1&subtype=0&method=0"
 URI = "/live/realmonitor.xav?channel=1&subtype=0"
 FRAME_MARKER = 0x24
 FRAME_HEADER = 6
-KEEPALIVE = 30.0
+# L'appareil annonce 30 s ; on entretient deux fois plus souvent, parce
+# qu'un entretien perdu coute la session entiere et qu'il ne coute rien.
+KEEPALIVE = 15.0
+# Octets en attente d'ecriture vers ffmpeg avant de cesser de l'alimenter.
+# Au-dela, on continue de vider la socket sans rien lui donner : c'est ce
+# qui empeche le judas de nous couper.
+WRITE_BACKLOG_MAX = 4 * 1024 * 1024
 QUEUE_MAX = 256  # ~chunks buffered per subscriber before dropping (live)
 FFMPEG_LOG_TAIL = 20  # stderr lines kept, shown only if ffmpeg dies badly
 # DHAV chunk header: magic, then a type byte. 0xfd opens a group of pictures
@@ -141,6 +148,7 @@ class VD1Stream:
         self._progress_expected = 1.0
         self._progress_at = 0.0
         self._phase = "idle"
+        self._last_output = 0.0
 
     @property
     def phase(self) -> str:
@@ -386,7 +394,9 @@ class VD1Stream:
             stderr=asyncio.subprocess.PIPE,
         )
         self._loop.create_task(self._log_ffmpeg(self._ffmpeg))
+        self._last_output = time.monotonic()
         self._pump = self._loop.create_task(self._pump_dhav(host, password))
+        self._loop.create_task(self._watch_stall(self._ffmpeg))
         self._fanout = self._loop.create_task(self._fan_out(self._ffmpeg))
 
     @staticmethod
@@ -423,7 +433,7 @@ class VD1Stream:
             ]
             if vf:
                 args += ["-vf", vf]
-            return [*args, "-c:v", "h264_vaapi", "-qp", "23", "-g", "30", *tail]
+            return [*args, "-c:v", "h264_vaapi", "-qp", "23", "-g", "10", *tail]
 
         args = [*base, "-f", "dhav", "-i", "pipe:0"]
         if scale:
@@ -431,7 +441,7 @@ class VD1Stream:
         return [
             *args,
             "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-            "-crf", "23", "-g", "30",
+            "-crf", "23", "-g", "10",
             *tail,
         ]
 
@@ -472,6 +482,7 @@ class VD1Stream:
                 chunk = await proc.stdout.read(32768)
                 if not chunk:
                     break
+                self._last_output = time.monotonic()
                 if not self._streaming:
                     # First picture out: only now is the loading screen done.
                     self._waking = False
@@ -498,6 +509,20 @@ class VD1Stream:
             # and waits out its own budget against a corpse.
             if self._ffmpeg is proc:
                 self._loop.create_task(self._reset(proc))
+
+    async def _watch_stall(self, proc: asyncio.subprocess.Process) -> None:
+        """End a run whose source went quiet, rather than freeze on it."""
+        while self._ffmpeg is proc:
+            await asyncio.sleep(2)
+            if not self._streaming:
+                continue
+            quiet = time.monotonic() - self._last_output
+            if quiet > STALL_TIMEOUT:
+                _LOGGER.warning(
+                    "VD1: no pictures for %.0f s, restarting the stream", quiet
+                )
+                await self._reset(proc)
+                return
 
     async def _reset(self, proc: asyncio.subprocess.Process) -> None:
         """Tear down a finished pipeline so the next viewer starts clean."""
@@ -548,14 +573,37 @@ class VD1Stream:
         self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
         buffer = bytearray()
         try:
+            behind = False
             while self._ffmpeg is ffmpeg:
                 chunk = await reader.read(65536)
                 if not chunk:
                     break
+
+                # Never let ffmpeg's pace decide how fast we read. Waiting on
+                # drain() stopped us emptying the socket, the peephole's send
+                # window filled, and it dropped the session — the picture
+                # froze and the run had to be rebuilt. Read on regardless; if
+                # the encoder falls far enough behind, feed it nothing for a
+                # while and pick up again at the next keyframe.
+                pending = 0
+                with contextlib.suppress(Exception):
+                    pending = ffmpeg.stdin.transport.get_write_buffer_size()
+                if pending > WRITE_BACKLOG_MAX:
+                    if not behind:
+                        _LOGGER.warning(
+                            "VD1: ffmpeg is %.1f MB behind; skipping frames to "
+                            "keep the session", pending / 1048576
+                        )
+                        behind = True
+                        buffer.clear()
+                    continue
+                if behind:
+                    behind = False
+                    self._synced = False  # resume cleanly on the next keyframe
+                    _LOGGER.debug("VD1: ffmpeg caught up, resyncing")
+
                 buffer += chunk
                 self._demux(buffer, ffmpeg.stdin)
-                with contextlib.suppress(Exception):
-                    await ffmpeg.stdin.drain()
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("VD1: pump interrupted: %s", exc)
         finally:
@@ -563,6 +611,12 @@ class VD1Stream:
             writer.close()
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
+            # The peephole closes its session on its own after a while. ffmpeg
+            # would otherwise sit there with nothing coming in, still looking
+            # alive to every new viewer, and the picture would simply freeze.
+            if self._ffmpeg is ffmpeg:
+                _LOGGER.debug("VD1: the peephole stopped sending, ending the run")
+                self._loop.create_task(self._reset(ffmpeg))
 
     async def _connect_stream(self, host: str, password: str):
         last_exc: Exception | None = None
@@ -628,7 +682,8 @@ class VD1Stream:
             try:
                 writer.write(_play(host, cseq, None, method="2"))
                 await writer.drain()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("VD1: session upkeep stopped: %s", exc)
                 return
 
     @staticmethod

@@ -79,6 +79,10 @@ CONNECT_TIMEOUT = 12
 # opaque « Immediate exit requested » puis en reessayant sans fin. Mieux
 # vaut rendre la main avant lui, avec un 503 qui se lit.
 FIRST_CHUNK_BUDGET = 25.0
+# Le judas envoie 10 images par seconde sans interruption. Dix secondes
+# sans un octet en sortie ne sont pas un creux : la source s'est tue, et
+# le pipeline doit etre demonte plutot que de figer l'image.
+STALL_TIMEOUT = 10.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

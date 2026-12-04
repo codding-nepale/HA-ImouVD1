@@ -56,7 +56,9 @@ ASSISTANT_ARGS = [
     "-f", "lavfi", "-i", "anullsrc=channel_layout=mono:sample_rate=44100",
     "-vf", "scale=1280:720",
     "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-    "-crf", "23", "-g", "20",  # ~2 s between keyframes: short HLS segments
+    "-crf", "23", "-g", "10",  # a keyframe a second: the least delay a
+    # segmented format allows, at about a third more bitrate on a link that
+    # never leaves the machine.
     "-profile:v", "main", "-level", "4.0", "-pix_fmt", "yuv420p",
     "-c:a", "aac", "-b:a", "64k",
     "-shortest",
