@@ -32,6 +32,7 @@ from collections import deque
 from .const import (
     CONNECT_TIMEOUT,
     RECONNECT_BUDGET,
+    KEYFRAME_WAIT_MAX,
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
     LOCAL_USER,
@@ -71,7 +72,13 @@ def _digest(realm: str, nonce: str, password: str) -> str:
     return hashlib.md5(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()  # noqa: S324
 
 
-def _play(host: str, cseq: int, auth: str | None, method: str = "0") -> bytes:
+def _play(
+    host: str,
+    cseq: int,
+    auth: str | None,
+    method: str = "0",
+    session: str = "",
+) -> bytes:
     path = PATH.replace("method=0", f"method={method}")
     lines = [
         f"PLAY {path} HTTP/1.1",
@@ -82,6 +89,13 @@ def _play(host: str, cseq: int, auth: str | None, method: str = "0") -> bytes:
         "Connection: keep-alive",
         "Speed: 1.000000",
     ]
+    if session:
+        # The peephole hands out a Session-Id when it opens the stream, and
+        # announces a KeepLive-Time of thirty seconds. Upkeep that does not
+        # carry that id cannot be attributed to the session, so the device
+        # treats it as unmaintained and hangs up — which it kept doing, after
+        # fifty-five seconds one time and two minutes the next.
+        lines.insert(3, f"Session-Id: {session}")
     if auth:
         lines.insert(3, f"Authorization: {auth}")
     return ("\r\n".join(lines) + "\r\n\r\n").encode()
@@ -152,6 +166,8 @@ class VD1Stream:
         self._phase = "idle"
         self._last_output = 0.0
         self._reconnecting = False
+        self._session_id = ""
+        self._sync_since = 0.0
 
     @property
     def phase(self) -> str:
@@ -350,6 +366,7 @@ class VD1Stream:
         self._wake_started = time.monotonic()
         self._streaming = False
         self._synced = False  # each run re-joins the stream mid-flight
+        self._sync_since = time.monotonic()
         self._mark(1, 12, 2.0, "setting up the cloud side")
 
         # The peephole's own port is the free, truthful test of whether it is
@@ -416,7 +433,12 @@ class VD1Stream:
         # cinquieme du budget de 30 s du worker de Home Assistant.
         base = [
             "ffmpeg", "-hide_banner", "-loglevel", "warning",
-            "-fflags", "+genpts",
+            # igndts as well as genpts: when the peephole hangs up and we
+            # reconnect, the source's timestamps restart from scratch, and
+            # ffmpeg fed the old ones simply stops emitting. The assistant
+            # chain already crosses the same restart this way, verified with
+            # no decode errors at all.
+            "-fflags", "+genpts+igndts",
             "-analyzeduration", PROBE_ANALYZEDURATION,
             "-probesize", PROBE_SIZE,
         ]
@@ -617,7 +639,6 @@ class VD1Stream:
             if self._ffmpeg is not ffmpeg or not self._viewers:
                 break
             self._reconnecting = True
-            self._synced = False  # the next run starts at its own keyframe
             deadline = time.monotonic() + RECONNECT_BUDGET
             _LOGGER.debug("VD1: the peephole hung up, going back for more")
 
@@ -654,6 +675,7 @@ class VD1Stream:
             if behind:
                 behind = False
                 self._synced = False  # resume cleanly on the next keyframe
+                self._sync_since = time.monotonic()
                 _LOGGER.debug("VD1: ffmpeg caught up, resyncing")
 
             buffer += chunk
@@ -689,6 +711,12 @@ class VD1Stream:
                 if "200" not in first:
                     writer.close()
                     raise OSError(f"PLAY refused: {first}")
+                self._session_id = _header(headers, "Session-Id")
+                _LOGGER.debug(
+                    "VD1: session %s, upkeep every %s s announced",
+                    self._session_id or "(none given)",
+                    _header(headers, "KeepLive-Time") or "?",
+                )
                 sdp_len = int(_header(headers, "Private-Length") or 0)
                 await self._skip(reader, sdp_len)
                 return reader, writer
@@ -721,7 +749,9 @@ class VD1Stream:
             await asyncio.sleep(KEEPALIVE)
             cseq += 1
             try:
-                writer.write(_play(host, cseq, None, method="2"))
+                writer.write(
+                    _play(host, cseq, None, method="2", session=self._session_id)
+                )
                 await writer.drain()
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("VD1: session upkeep stopped: %s", exc)
@@ -774,10 +804,18 @@ class VD1Stream:
             if not self._synced:
                 offset = self._keyframe_offset(payload)
                 if offset is None:
-                    continue
-                self._synced = True
-                _LOGGER.debug("VD1: keyframe found, decoding from here")
-                payload = payload[offset:]
+                    # Never wait on this forever. ffmpeg recovers from a
+                    # mid-group entry on its own — noisily, but it recovers —
+                    # whereas a gate that never opens freezes the picture for
+                    # good.
+                    if time.monotonic() - self._sync_since < KEYFRAME_WAIT_MAX:
+                        continue
+                    _LOGGER.debug("VD1: no keyframe in time, feeding anyway")
+                    self._synced = True
+                else:
+                    self._synced = True
+                    _LOGGER.debug("VD1: keyframe found, decoding from here")
+                    payload = payload[offset:]
 
             with contextlib.suppress(Exception):
                 out.write(payload)

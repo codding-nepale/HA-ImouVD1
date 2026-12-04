@@ -90,6 +90,11 @@ STALL_TIMEOUT = 10.0
 RECONNECT_BUDGET = 90.0
 # Pause entre deux tentatives de reprise.
 RECONNECT_PAUSE = 2.0
+# Le judas emet une image cle toutes les ~4 s. Au-dela de cette attente,
+# mieux vaut alimenter ffmpeg avec ce qu'on a que de tout jeter : il se
+# remet seul d'une entree en plein groupe d'images, bruyamment mais
+# surement, alors qu'un garde qui ne s'ouvre jamais fige le direct.
+KEYFRAME_WAIT_MAX = 6.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total
