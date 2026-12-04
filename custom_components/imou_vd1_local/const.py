@@ -99,6 +99,12 @@ KEYFRAME_WAIT_MAX = 6.0
 # quoi que ce soit : lui laisser le temps plutot que de le tuer en plein
 # travail, tout en gardant une borne pour le cas ou il ne reviendrait pas.
 RECONNECT_GRACE = 25.0
+# Le judas ferme sa session a 60 s pile, deux fois le KeepLive-Time qu'il
+# annonce, et il refuse ensuite les connexions plusieurs minutes. Plutot
+# que de subir la coupure, on ouvre la session suivante avant qu'elle
+# tombe et on bascule dessus : l'alimentation de ffmpeg ne s'interrompt
+# jamais, donc l'image non plus.
+SESSION_RENEW = 45.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

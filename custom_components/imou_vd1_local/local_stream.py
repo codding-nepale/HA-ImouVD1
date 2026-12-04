@@ -34,6 +34,7 @@ from .const import (
     RECONNECT_BUDGET,
     KEYFRAME_WAIT_MAX,
     RECONNECT_GRACE,
+    SESSION_RENEW,
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
     LOCAL_USER,
@@ -582,14 +583,16 @@ class VD1Stream:
         raise RuntimeError("VD1 did not open its port after wake-up")
 
     async def _pump_dhav(self, host: str, password: str) -> None:
-        """Feed ffmpeg from the peephole, and go back for more when it hangs up.
+        """Feed ffmpeg from the peephole, renewing the session before it cuts.
 
-        The peephole ends its own session after a minute or two, and then
-        refuses connections for a while before reopening. Tearing the run
-        down at that point left the viewer with a dead stream and sent every
-        retry at a device that was not answering yet. Reconnect instead, pick
-        up at the next keyframe, and keep the same encoder — the picture
-        holds still for a few seconds rather than going away.
+        The peephole closes at sixty seconds exactly — twice the thirty it
+        announces as KeepLive-Time — and then refuses connections for
+        minutes. Waiting for that cut cost a gap every minute and sometimes a
+        long outage. So open the next session a quarter of a minute early,
+        while the current one is still delivering, and switch to it; ffmpeg
+        is fed without interruption and the picture never stops. If the
+        device will not grant the replacement, fall back to reconnecting
+        after the cut.
         """
         ffmpeg = self._ffmpeg
         if ffmpeg is None or ffmpeg.stdin is None:
@@ -597,70 +600,106 @@ class VD1Stream:
 
         opened = False
         deadline = 0.0
+        session: tuple | None = None
         while self._ffmpeg is ffmpeg:
-            try:
-                reader, writer = await self._connect_stream(host, password)
-            except Exception as exc:  # noqa: BLE001
-                if not opened:
-                    _LOGGER.warning("VD1: could not open stream: %s", exc)
-                    # Plaintext may be exactly what was missing: re-apply it.
-                    self._tls_done = False
-                    await self._stop()
-                    return
-                if time.monotonic() > deadline:
-                    _LOGGER.warning(
-                        "VD1: the peephole would not take us back, ending the run"
-                    )
-                    break
-                # Breathe between attempts. _connect_stream usually spends
-                # seconds of its own retrying, but when it fails outright this
-                # loop would otherwise spin flat out against a device that is
-                # deliberately not answering yet.
-                await asyncio.sleep(RECONNECT_PAUSE)
-                continue
+            if session is None:
+                try:
+                    session = await self._open_session(host, password)
+                except Exception as exc:  # noqa: BLE001
+                    if not opened:
+                        _LOGGER.warning("VD1: could not open stream: %s", exc)
+                        # Plaintext may be exactly what was missing.
+                        self._tls_done = False
+                        await self._stop()
+                        return
+                    if time.monotonic() > deadline:
+                        _LOGGER.warning(
+                            "VD1: the peephole would not take us back, "
+                            "ending the run"
+                        )
+                        break
+                    # _connect_stream spends seconds of its own retrying, but
+                    # when it fails outright this would spin flat out against
+                    # a device deliberately not answering yet.
+                    await asyncio.sleep(RECONNECT_PAUSE)
+                    continue
+                opened = True
 
-            opened = True
-            self._last_output = time.monotonic()
-            self._stall_grace = time.monotonic() + RECONNECT_GRACE
-            keepalive_task = self._loop.create_task(self._keepalive(writer, host))
-            # The ceiling on the keyframe gate runs from here, not from the
-            # start of the wake-up: a wake that takes ten seconds would
-            # otherwise have spent it before a single byte arrived.
-            self._sync_since = time.monotonic()
-            _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
-            # Still "waking" on the first pass: the loading screen must stay
-            # up until pictures really come out of ffmpeg, not merely until
-            # the socket is open.
-            if not self._streaming:
-                self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
+            reader, writer, upkeep = session
+            cut = True
             try:
-                await self._feed_from(reader, ffmpeg)
+                cut = await self._feed_from(
+                    reader, ffmpeg, time.monotonic() + SESSION_RENEW
+                )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("VD1: pump interrupted: %s", exc)
-            finally:
-                keepalive_task.cancel()
-                writer.close()
-                with contextlib.suppress(Exception):
-                    await writer.wait_closed()
 
             if self._ffmpeg is not ffmpeg or not self._viewers:
+                await self._close_session(session)
+                session = None
                 break
-            self._reconnecting = True
-            deadline = time.monotonic() + RECONNECT_BUDGET
-            _LOGGER.debug("VD1: the peephole hung up, going back for more")
 
+            replacement = None
+            if not cut:
+                # Still delivering: take the next session in hand before
+                # letting this one go, so nothing is ever unfed.
+                _LOGGER.debug("VD1: renewing the session ahead of the cut")
+                with contextlib.suppress(Exception):
+                    replacement = await self._open_session(host, password)
+
+            await self._close_session(session)
+            session = replacement
+            if session is None:
+                self._reconnecting = True
+                deadline = time.monotonic() + RECONNECT_BUDGET
+                _LOGGER.debug("VD1: no session in hand, going back for more")
+
+        if session is not None:
+            await self._close_session(session)
         if self._ffmpeg is ffmpeg:
             _LOGGER.debug("VD1: the peephole stopped sending, ending the run")
             self._loop.create_task(self._reset(ffmpeg))
 
-    async def _feed_from(self, reader, ffmpeg) -> None:
-        """One connection's worth of pictures, until the peephole stops."""
+    async def _open_session(self, host: str, password: str) -> tuple:
+        """One authenticated stream session, with its upkeep running."""
+        reader, writer = await self._connect_stream(host, password)
+        upkeep = self._loop.create_task(self._keepalive(writer, host))
+        self._last_output = time.monotonic()
+        self._stall_grace = time.monotonic() + RECONNECT_GRACE
+        # The ceiling on the keyframe gate runs from here, not from the start
+        # of the wake-up: a wake that takes ten seconds would otherwise have
+        # spent it before a single byte arrived.
+        self._sync_since = time.monotonic()
+        _LOGGER.debug("VD1: local stream connected, feeding ffmpeg")
+        if not self._streaming:
+            self._mark(86, 98, 2.0, "waiting for pictures out of ffmpeg")
+        return reader, writer, upkeep
+
+    @staticmethod
+    async def _close_session(session: tuple) -> None:
+        _reader, writer, upkeep = session
+        upkeep.cancel()
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+
+    async def _feed_from(self, reader, ffmpeg, renew_at: float) -> bool:
+        """Pictures from one session. True if it was cut, False if it is due.
+
+        Returning on the renewal deadline leaves the connection alive, so the
+        caller can line up its replacement before letting this one go.
+        """
         buffer = bytearray()
         behind = False
         while self._ffmpeg is ffmpeg:
-            chunk = await reader.read(65536)
+            if time.monotonic() >= renew_at:
+                return False
+            try:
+                chunk = await asyncio.wait_for(reader.read(65536), timeout=2.0)
+            except asyncio.TimeoutError:
+                continue
             if not chunk:
-                return
+                return True
 
             # Never let ffmpeg's pace decide how fast we read. Waiting on
             # drain() stopped us emptying the socket, the peephole's send
@@ -687,6 +726,7 @@ class VD1Stream:
 
             buffer += chunk
             self._demux(buffer, ffmpeg.stdin)
+        return True
 
     async def _connect_stream(self, host: str, password: str):
         last_exc: Exception | None = None
