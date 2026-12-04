@@ -111,6 +111,10 @@ SESSION_RENEW = 45.0
 # chaque relais. On laisse donc la nouvelle session murir jusqu'a son
 # image cle pendant que l'ancienne continue d'alimenter.
 PRIME_TIMEOUT = 10.0
+# Si la session de releve n'a montre aucune image cle, on la jette et on
+# retente vite : il reste quelques secondes avant la coupure, et basculer
+# sans image cle rend le gel qu'on vient d'eliminer.
+RENEW_RETRY = 4.0
 
 # --- Budget de demarrage a froid -------------------------------------------
 # Le worker de Home Assistant n'accorde que 30 s a av.open() au total

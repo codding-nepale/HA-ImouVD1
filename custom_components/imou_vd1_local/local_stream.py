@@ -35,6 +35,7 @@ from .const import (
     KEYFRAME_WAIT_MAX,
     RECONNECT_GRACE,
     PRIME_TIMEOUT,
+    RENEW_RETRY,
     SESSION_RENEW,
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
@@ -601,6 +602,7 @@ class VD1Stream:
 
         opened = False
         deadline = 0.0
+        renew_in = SESSION_RENEW
         session: tuple | None = None
         while self._ffmpeg is ffmpeg:
             if session is None:
@@ -630,7 +632,7 @@ class VD1Stream:
             cut = True
             try:
                 cut = await self._feed_from(
-                    reader, ffmpeg, time.monotonic() + SESSION_RENEW
+                    reader, ffmpeg, time.monotonic() + renew_in
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("VD1: pump interrupted: %s", exc)
@@ -669,8 +671,19 @@ class VD1Stream:
                             "VD1: handing over on a keyframe (%d bytes primed)",
                             len(head),
                         )
+                        renew_in = SESSION_RENEW
                     else:
-                        _LOGGER.debug("VD1: no keyframe from the new session")
+                        # Switching to a session that never showed a keyframe
+                        # is the four-second freeze all over again. Drop it,
+                        # stay on the one still delivering, and come back for
+                        # another in a few seconds.
+                        _LOGGER.debug(
+                            "VD1: replacement showed no keyframe, keeping the "
+                            "current session"
+                        )
+                        await self._close_session(replacement)
+                        renew_in = RENEW_RETRY
+                        continue
 
             await self._close_session(session)
             session = replacement
