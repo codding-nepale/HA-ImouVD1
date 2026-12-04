@@ -35,9 +35,18 @@
         "title": "Imou VD1 options",
         "data": {
           "cooldown_seconds": "Grace delay before sleep (seconds)",
-          "max_wakes_per_hour": "Maximum wake-ups per hour"
+          "max_wakes_per_hour": "Maximum wake-ups per hour",
+          "turn_key_id": "Cloudflare TURN key ID (optional)",
+          "turn_api_token": "Cloudflare TURN API token (optional)"
+        },
+        "data_description": {
+          "turn_key_id": "Needed only for voice assistants. An Echo Show that is not on Home Assistant's own network cannot reach any of the addresses offered to it; a Cloudflare Realtime TURN relay gives it one it can. Free up to 1 TB a month. Leave both fields empty to go without.",
+          "turn_api_token": "The API token issued with the TURN key. Stored with the configuration entry and sent only to Cloudflare."
         }
       }
+    },
+    "error": {
+      "invalid_turn_key": "That does not look like a Cloudflare TURN key ID: letters, digits, dashes and underscores only."
     }
   },
   "entity": {

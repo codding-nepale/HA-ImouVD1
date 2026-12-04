@@ -14,7 +14,14 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
 from .api import ImouApiError, ImouAuthError, ImouCloud, ImouQuotaError
+from .turn import valid_key_id
 from .const import (
     CLOUD_HOSTS,
     CODEC_COPY,
@@ -26,6 +33,8 @@ from .const import (
     CONF_HOST,
     CONF_MAX_WAKES_PER_HOUR,
     CONF_RESOLUTION,
+    CONF_TURN_API_TOKEN,
+    CONF_TURN_KEY_ID,
     CONF_VIDEO_CODEC,
     DEFAULT_COOLDOWN,
     DEFAULT_MAX_WAKES_PER_HOUR,
@@ -152,8 +161,15 @@ class VD1OptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            key_id = (user_input.get(CONF_TURN_KEY_ID) or "").strip()
+            if key_id and not valid_key_id(key_id):
+                # It goes into a URL path with our bearer token attached;
+                # refuse anything that could point somewhere else.
+                errors[CONF_TURN_KEY_ID] = "invalid_turn_key"
+            else:
+                return self.async_create_entry(title="", data=user_input)
 
         options = self._entry.options
         schema = vol.Schema(
@@ -182,6 +198,22 @@ class VD1OptionsFlow(OptionsFlow):
                         CONF_MAX_WAKES_PER_HOUR, DEFAULT_MAX_WAKES_PER_HOUR
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+                # Relais TURN Cloudflare, facultatif : sans lui, un Echo Show
+                # qui n'est pas sur le reseau de Home Assistant ne peut
+                # atteindre aucune des adresses proposees. Laisser vide pour
+                # s'en passer.
+                vol.Optional(
+                    CONF_TURN_KEY_ID,
+                    default=options.get(CONF_TURN_KEY_ID, ""),
+                ): str,
+                vol.Optional(
+                    CONF_TURN_API_TOKEN,
+                    default=options.get(CONF_TURN_API_TOKEN, ""),
+                ): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors
+        )

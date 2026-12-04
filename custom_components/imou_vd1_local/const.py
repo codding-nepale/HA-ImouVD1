@@ -16,6 +16,8 @@ CONF_COOLDOWN = "cooldown_seconds"
 CONF_MAX_WAKES_PER_HOUR = "max_wakes_per_hour"
 CONF_VIDEO_CODEC = "video_codec"
 CONF_RESOLUTION = "resolution"
+CONF_TURN_KEY_ID = "turn_key_id"
+CONF_TURN_API_TOKEN = "turn_api_token"
 DEFAULT_COOLDOWN = 10
 DEFAULT_MAX_WAKES_PER_HOUR = 15
 # "h264" = transcode (works everywhere: HomeKit, Alexa, all browsers).
@@ -138,3 +140,25 @@ PREWARM_ASSISTANT_TIMEOUT = 0.0
 # premieres trames (« Could not find ref with POC 0 »).
 PROBE_ANALYZEDURATION = "1000000"  # microsecondes
 PROBE_SIZE = "500000"  # octets
+
+# --- Relais TURN (Cloudflare Realtime) --------------------------------------
+# L'Echo Show ne va plus chercher le HLS : mesure sur de nombreuses sessions,
+# il reclame une playlist, en recoit une valide -- une sonde lancee depuis le
+# reseau d'Amazon a Dublin a lu la playlist ET un segment MPEG-TS de 180 ko a
+# travers Cloudflare -- et ne la telecharge jamais. La vue en direct passe par
+# Alexa.RTCSessionController, donc par WebRTC. Or le media WebRTC est du
+# DTLS-SRTP vers une IP et un port : il ne traverse pas le tunnel HTTP, et
+# quand l'Echo est sur un autre sous-reseau, les candidats locaux sont
+# injoignables. Il faut un relais que les deux bouts atteignent.
+TURN_CREDENTIAL_URL = (
+    "https://rtc.live.cloudflare.com/v1/turn/keys/{key}"
+    "/credentials/generate-ice-servers"
+)
+# Cloudflare ne delivre que des identifiants courts : la cle, elle, est
+# durable. Un jour de validite depasse de loin la plus longue visualisation.
+TURN_TTL = 86400
+# Renouveler deux heures avant l'echeance : il faut deux echecs consecutifs
+# pour se retrouver sans relais.
+TURN_RENEW_BEFORE = 7200
+TURN_RETRY = 300
+TURN_TIMEOUT = 15

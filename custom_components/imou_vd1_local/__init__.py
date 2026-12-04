@@ -18,6 +18,8 @@ from .const import (
     CONF_COOLDOWN,
     CONF_MAX_WAKES_PER_HOUR,
     CONF_RESOLUTION,
+    CONF_TURN_API_TOKEN,
+    CONF_TURN_KEY_ID,
     CONF_VIDEO_CODEC,
     DEFAULT_COOLDOWN,
     DEFAULT_MAX_WAKES_PER_HOUR,
@@ -29,6 +31,7 @@ from .const import (
 from .coordinator import VD1Coordinator
 from .hls import VD1HlsManager, VD1HlsView
 from .local_stream import VD1Stream
+from .turn import VD1Turn, valid_key_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +53,9 @@ class VD1Runtime:
     stream_url: str
     assistant_url: str
     hls: VD1HlsManager
+    # None unless a Cloudflare TURN key is configured; the assistants'
+    # camera then offers it to Alexa alongside its own addresses.
+    turn: VD1Turn | None = None
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -108,6 +114,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.http.register_view(VD1HlsView(token, hls))
     entry.async_on_unload(hls.async_start_reaper())
 
+    # A relay for the Echo Show, which reaches neither our local addresses
+    # nor WebRTC media through the HTTP tunnel. Optional: without a key the
+    # camera negotiates exactly as before.
+    turn: VD1Turn | None = None
+    key_id = (entry.options.get(CONF_TURN_KEY_ID) or "").strip()
+    api_token = (entry.options.get(CONF_TURN_API_TOKEN) or "").strip()
+    if key_id and api_token:
+        if valid_key_id(key_id):
+            turn = VD1Turn(hass, key_id, api_token)
+            turn.async_start()
+            entry.async_on_unload(turn.async_stop)
+        else:
+            _LOGGER.warning(
+                "VD1: the TURN key identifier is not in the expected form; "
+                "ignoring it rather than putting it in a URL"
+            )
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = VD1Runtime(
         cloud=cloud,
         coordinator=coordinator,
@@ -115,6 +138,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         stream_url=base,
         assistant_url=f"{base}/assistant",
         hls=hls,
+        turn=turn,
     )
 
     # Evenements (sonnette, mouvement) via webhook push.

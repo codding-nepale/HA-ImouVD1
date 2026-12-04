@@ -35,9 +35,18 @@
         "title": "Options Imou VD1",
         "data": {
           "cooldown_seconds": "Délai de grâce avant mise en veille (secondes)",
-          "max_wakes_per_hour": "Nombre maximum de réveils par heure"
+          "max_wakes_per_hour": "Nombre maximum de réveils par heure",
+          "turn_key_id": "Identifiant de clé TURN Cloudflare (facultatif)",
+          "turn_api_token": "Jeton d'API TURN Cloudflare (facultatif)"
+        },
+        "data_description": {
+          "turn_key_id": "Utile seulement pour les assistants vocaux. Un Echo Show qui n'est pas sur le réseau de Home Assistant ne peut joindre aucune des adresses qu'on lui propose ; un relais TURN Cloudflare Realtime lui en donne une qu'il atteint. Gratuit jusqu'à 1 To par mois. Laisser les deux champs vides pour s'en passer.",
+          "turn_api_token": "Le jeton d'API délivré avec la clé TURN. Conservé dans l'entrée de configuration et transmis à Cloudflare seulement."
         }
       }
+    },
+    "error": {
+      "invalid_turn_key": "Cela ne ressemble pas à un identifiant de clé TURN Cloudflare : lettres, chiffres, tirets et tirets bas uniquement."
     }
   },
   "entity": {

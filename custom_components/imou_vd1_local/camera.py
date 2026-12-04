@@ -8,7 +8,11 @@ import logging
 import subprocess
 import time
 
-from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.camera import (
+    Camera,
+    CameraEntityFeature,
+    WebRTCClientConfiguration,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -319,6 +323,24 @@ class VD1AssistantCamera(VD1Camera):
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         return await self._primary.async_camera_image(width, height)
+
+    @callback
+    def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
+        """Offer Alexa a relay alongside our own addresses.
+
+        Home Assistant appends the instance-wide ICE servers to whatever
+        this returns, so putting the relay here keeps it to this entity
+        and leaves every other camera on the instance negotiating exactly
+        as it did before.
+
+        Without it, the only candidates on offer are this machine's own
+        addresses. An Echo Show on another subnet, reaching Home Assistant
+        only by its public name, cannot use a single one of them.
+        """
+        config = super()._async_get_webrtc_client_configuration()
+        if (turn := self._runtime.turn) is not None:
+            config.configuration.ice_servers.extend(turn.ice_servers())
+        return config
 
     async def async_create_stream(self):
         """Hand out our own MPEG-TS playlist instead of Home Assistant's.
