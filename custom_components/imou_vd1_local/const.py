@@ -80,7 +80,11 @@ CONNECT_TIMEOUT = 12
 # 30 s (stream.const.SOURCE_TIMEOUT) sur un silence, en journalisant un
 # opaque « Immediate exit requested » puis en reessayant sans fin. Mieux
 # vaut rendre la main avant lui, avec un 503 qui se lit.
-FIRST_CHUNK_BUDGET = 25.0
+# Vingt-huit plutot que vingt-cinq : le worker abandonne a 30 s, et un 503
+# rendu trois secondes avant lui laisse encore le message lisible tout en
+# recuperant les secondes ou le judas se taisait encore. Renoncer coute cher :
+# le worker se replie ensuite 10 s, puis 20 s.
+FIRST_CHUNK_BUDGET = 28.0
 # Le judas envoie 10 images par seconde sans interruption. Dix secondes
 # sans un octet en sortie ne sont pas un creux : la source s'est tue, et
 # le pipeline doit etre demonte plutot que de figer l'image.
@@ -144,7 +148,15 @@ PREWARM_ASSISTANT_TIMEOUT = 0.0
 # de l'attente appartient au worker de Home Assistant, qui dispose de ses
 # propres 30 s (stream.const.SOURCE_TIMEOUT) pendant que la vue retient la
 # connexion jusqu'au premier octet.
-PREWARM_VIEW_TIMEOUT = 2.0
+#
+# Huit secondes, et non deux : les deux budgets s'additionnent, puisque le
+# prechauffage demarre des cet appel et que l'horloge du worker ne part
+# qu'ensuite. A deux secondes, la tolerance totale retombait a 30 s -- or la
+# mesure du 11/12 a montre le judas restant muet 19 s apres avoir accepte le
+# PLAY, la video arrivant 2 s apres que la vue eut renonce, ce qui declenchait
+# une reprise a 10 puis 20 s et portait l'attente a 51 s. A huit, la tolerance
+# atteint 36 s sans jamais approcher le plafond de 10 s.
+PREWARM_VIEW_TIMEOUT = 8.0
 # Sonde du port local. Un judas endormi ne refuse pas la connexion, il ne
 # repond pas du tout : on paie donc le delai en entier, a chaque demarrage a
 # froid. Or sur un reseau local une connexion qui aboutit prend quelques
