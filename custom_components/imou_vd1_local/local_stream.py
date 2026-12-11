@@ -367,6 +367,23 @@ class VD1Stream:
                     await self._stop()
 
     async def _start(self) -> None:
+        """Bring the pipeline up, and leave no loading screen behind if not.
+
+        Everything below sets `_waking`, which is what paints the spinner
+        over the camera thumbnail. Only the rate-limit path used to clear it
+        again, so any other failure — above all a peephole that never opens
+        its port — left the overlay turning for ever, over a picture that
+        would never refresh. Now a start that does not reach the first frame
+        puts the entity back where it found it.
+        """
+        try:
+            await self._start_pipeline()
+        except BaseException:
+            self._waking = False
+            self._mark(0, 0, 1.0)
+            raise
+
+    async def _start_pipeline(self) -> None:
         self._waking = True
         self._wake_started = time.monotonic()
         self._streaming = False
@@ -405,8 +422,6 @@ class VD1Stream:
                 # that was not there, spending the viewer's entire budget
                 # before anything had been asked of the peephole at all.
                 if not self._wake_gate():
-                    self._waking = False
-                    self._mark(0, 0, 1.0)
                     raise RuntimeError("wake-up rate limit reached")
                 _LOGGER.debug("VD1: port shut, waking up")
                 self._mark(12, 28, 3.0, "asking the cloud to wake the peephole")
