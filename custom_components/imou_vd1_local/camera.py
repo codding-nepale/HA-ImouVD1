@@ -24,6 +24,7 @@ from . import VD1Runtime
 from .const import (
     DOMAIN,
     PREWARM_ASSISTANT_TIMEOUT,
+    PREWARM_VIEW_TIMEOUT,
     PROBE_ANALYZEDURATION,
     PROBE_SIZE,
 )
@@ -118,14 +119,26 @@ class VD1Camera(VD1Entity, Camera):
         return self._runtime.stream.is_streaming
 
     async def stream_source(self) -> str | None:
-        # Wake the peephole and get the pipeline running *before* handing the
-        # URL over. Home Assistant and go2rtc both start a hard timer the
-        # moment they open it, and the cold start alone can outlast it; this
-        # is the one place the wait costs nothing.
-        if not await self._runtime.stream.async_prewarm():
-            _LOGGER.warning(
-                "VD1: stream not ready yet; the viewer may need a second try"
-            )
+        """Start the pipeline, then hand the URL over without lingering.
+
+        This call is on a short leash: Home Assistant allows it ten
+        seconds flat and answers the interface with "Timeout getting
+        stream source" the moment it runs over. A cold start takes longer
+        than that on its own -- cloud wake, local connection, the
+        peephole's next keyframe -- so waiting it out here turned every
+        first click into a failure the interface then retried, which is
+        where the thirty to forty seconds came from.
+
+        So wait only long enough to come back hot when the peephole is
+        already up, and otherwise let go. The warm-up carries on in the
+        background, and the stream worker that opens this URL has its own
+        thirty seconds, which the view spends holding the connection open
+        until real video arrives.
+        """
+        if not await self._runtime.stream.async_prewarm(
+            timeout=PREWARM_VIEW_TIMEOUT
+        ):
+            _LOGGER.debug("VD1: handing over a stream that is still warming up")
         return self._runtime.stream_url
 
     async def async_camera_image(

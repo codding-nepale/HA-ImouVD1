@@ -40,6 +40,8 @@ from .const import (
     RECONNECT_PAUSE,
     STALL_TIMEOUT,
     LOCAL_USER,
+    PORT_POLL_INTERVAL,
+    PORT_PROBE_TIMEOUT,
     PREWARM_GRACE,
     PREWARM_TIMEOUT,
     PROBE_ANALYZEDURATION,
@@ -373,39 +375,58 @@ class VD1Stream:
         self._synced = False  # each run re-joins the stream mid-flight
         self._mark(1, 12, 2.0, "setting up the cloud side")
 
-        # The peephole's own port is the free, truthful test of whether it is
-        # awake. The cloud status is polled every 30 minutes, so it still
-        # reads "sleep" long after a doorbell press woke the device — and a
-        # wake-up call would then be spent, and counted against the hourly
-        # budget, for a device that was already serving.
-        awake = await self._port_open()
-
         # TLS has to be off for port 8086 to accept plaintext. It is a
         # setting, not a per-view action: applying it once per run is enough,
-        # and a failed connection below puts it back on the to-do list.
-        if self._tls_off is not None and not self._tls_done:
-            with contextlib.suppress(Exception):
-                await self._tls_off()
-                self._tls_done = True
+        # and a failed connection below puts it back on the to-do list. It is
+        # started here and collected just before connecting, because it is a
+        # round trip to the cloud and the first run after every restart used
+        # to pay for it in front of the viewer. The wake-up hides it.
+        tls_task = (
+            self._loop.create_task(self._tls_off())
+            if self._tls_off is not None and not self._tls_done
+            else None
+        )
 
-        if awake:
-            _LOGGER.debug("VD1 already awake: no wake-up call spent")
-            self._mark(12, 68, 1.0, "already awake")
-        elif await self._is_sleeping():
-            if not self._wake_gate():
-                self._waking = False
-                self._mark(0, 0, 1.0)
-                raise RuntimeError("wake-up rate limit reached")
-            _LOGGER.debug("VD1 asleep: waking up")
-            self._mark(12, 28, 3.0, "asking the cloud to wake the peephole")
-            await self._waker()
-            self._mark(28, 68, WAKE_EXPECTED, "waiting for the peephole to open its port")
-            await self._await_port()
-        else:
-            # Cloud says online but the port is shut: let the connection
-            # retries below sort it out rather than spend a wake-up.
-            self._mark(12, 68, 1.0)
+        try:
+            # The peephole's own port is the free, truthful test of whether
+            # it is awake. The cloud status is polled every 30 minutes, so it
+            # still reads "sleep" long after a doorbell press woke the device
+            # — and a wake-up call would then be spent, and counted against
+            # the hourly budget, for a device that was already serving.
+            awake = await self._port_open()
+
+            if awake:
+                _LOGGER.debug("VD1 already awake: no wake-up call spent")
+                self._mark(12, 68, 1.0, "already awake")
+            elif await self._is_sleeping():
+                if not self._wake_gate():
+                    self._waking = False
+                    self._mark(0, 0, 1.0)
+                    raise RuntimeError("wake-up rate limit reached")
+                _LOGGER.debug("VD1 asleep: waking up")
+                self._mark(12, 28, 3.0, "asking the cloud to wake the peephole")
+                await self._waker()
+                self._mark(
+                    28, 68, WAKE_EXPECTED, "waiting for the peephole to open its port"
+                )
+                await self._await_port()
+            else:
+                # Cloud says online but the port is shut: let the connection
+                # retries below sort it out rather than spend a wake-up.
+                self._mark(12, 68, 1.0)
+        except BaseException:
+            # Giving up here must not leave the cloud call running with
+            # nobody to collect its result.
+            if tls_task is not None:
+                tls_task.cancel()
+            raise
+
         self._mark(68, 86, 4.0, "opening the local stream")
+
+        if tls_task is not None:
+            with contextlib.suppress(Exception):
+                await tls_task
+                self._tls_done = True
 
         host = await self._host_getter()
         password = await self._password_getter()
@@ -562,7 +583,7 @@ class VD1Stream:
                 _LOGGER.debug("VD1: pipeline ended, resetting")
                 await self._stop()
 
-    async def _port_open(self, timeout: float = 2.0) -> bool:
+    async def _port_open(self, timeout: float = PORT_PROBE_TIMEOUT) -> bool:
         """Is the peephole serving? The free, instant test of being awake."""
         host = await self._host_getter()
         try:
@@ -581,7 +602,7 @@ class VD1Stream:
         while time.monotonic() < deadline:
             if await self._port_open():
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(PORT_POLL_INTERVAL)
         raise RuntimeError("VD1 did not open its port after wake-up")
 
     async def _pump_dhav(self, host: str, password: str) -> None:

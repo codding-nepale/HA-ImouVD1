@@ -133,6 +133,28 @@ PREWARM_GRACE = 30.0  # duree pendant laquelle le flux reste chaud ensuite
 # part aussitot, et le flux monte pendant que l'assistant s'y connecte --
 # le lecteur HLS, lui, dispose de 30 s.
 PREWARM_ASSISTANT_TIMEOUT = 0.0
+# Ce que stream_source() a le droit de faire attendre l'interface. Home
+# Assistant n'accorde que 10 s a cet appel -- CAMERA_STREAM_SOURCE_TIMEOUT,
+# applique dans camera/entity.py autour de « await self.stream_source() » --
+# et au-dela la commande websocket echoue sur « Timeout getting stream
+# source ». Mesure du 11/12 : le prechauffage, borne a 45 s, depassait
+# systematiquement ; l'interface reessayait, et les 30 a 40 s observees
+# etaient une suite d'echecs, pas un chargement lent. Deux secondes suffisent
+# a rendre la main instantanement quand le judas est deja reveille ; le reste
+# de l'attente appartient au worker de Home Assistant, qui dispose de ses
+# propres 30 s (stream.const.SOURCE_TIMEOUT) pendant que la vue retient la
+# connexion jusqu'au premier octet.
+PREWARM_VIEW_TIMEOUT = 2.0
+# Sonde du port local. Un judas endormi ne refuse pas la connexion, il ne
+# repond pas du tout : on paie donc le delai en entier, a chaque demarrage a
+# froid. Or sur un reseau local une connexion qui aboutit prend quelques
+# millisecondes. Une sonde trop courte ne peut pas faire depenser un reveil a
+# tort : c'est l'etat renvoye par le cloud qui l'autorise, pas cette sonde.
+PORT_PROBE_TIMEOUT = 0.6
+# Pas de scrutation pendant le reveil. Avec l'ancienne sonde de 2 s suivie
+# d'une pause de 0,5 s, on pouvait constater l'ouverture du port jusqu'a
+# 2,5 s apres qu'elle a eu lieu.
+PORT_POLL_INTERVAL = 0.3
 
 # Bornes de la sonde d'entree ffmpeg. Mesure sur une capture reelle du judas
 # (2880x1620, HEVC, 10 i/s) : 6,6 s -> 1,9 s avant le premier octet. Des
