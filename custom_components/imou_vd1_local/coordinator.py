@@ -19,7 +19,6 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_HOST,
     DEFAULT_MAX_WAKES_PER_HOUR,
-    STATUS_SLEEP,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -121,14 +120,6 @@ class VD1Coordinator(DataUpdateCoordinator[ImouHaDevice]):
     async def _refresh_after_wake(self) -> None:
         await asyncio.sleep(8)
         await self.async_request_refresh()
-
-    async def async_is_sleeping(self) -> bool:
-        status = self._status()
-        if status is not None:
-            return status == STATUS_SLEEP
-        if self._device is None:
-            self._device = await self.cloud.async_get_ha_device(self.device_id)
-        return self._status() == STATUS_SLEEP
 
     async def async_host(self) -> str:
         fixed = self.entry.data.get(CONF_HOST)

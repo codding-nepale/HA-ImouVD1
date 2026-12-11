@@ -87,7 +87,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         host_getter=coordinator.async_host,
         password_getter=coordinator.async_password,
         waker=coordinator.async_wake,
-        is_sleeping=coordinator.async_is_sleeping,
         cooldown=cooldown,
         wake_gate=coordinator.wake_gate,
         tls_off=_tls_off,

@@ -128,7 +128,6 @@ class VD1Stream:
         host_getter,
         password_getter,
         waker,
-        is_sleeping,
         cooldown: float,
         wake_gate,
         tls_off=None,
@@ -143,7 +142,6 @@ class VD1Stream:
         self._host_getter = host_getter
         self._password_getter = password_getter
         self._waker = waker
-        self._is_sleeping = is_sleeping
         self._cooldown = cooldown
         self._wake_gate = wake_gate
         self._tls_off = tls_off
@@ -398,22 +396,25 @@ class VD1Stream:
             if awake:
                 _LOGGER.debug("VD1 already awake: no wake-up call spent")
                 self._mark(12, 68, 1.0, "already awake")
-            elif await self._is_sleeping():
+            else:
+                # A shut port is the whole answer, and the cloud has no say
+                # in it. Its status is polled every thirty minutes, so it
+                # still reads "online" long after the peephole has gone back
+                # to sleep — and letting it veto the wake-up meant every
+                # second viewing inside that half hour connected to a device
+                # that was not there, spending the viewer's entire budget
+                # before anything had been asked of the peephole at all.
                 if not self._wake_gate():
                     self._waking = False
                     self._mark(0, 0, 1.0)
                     raise RuntimeError("wake-up rate limit reached")
-                _LOGGER.debug("VD1 asleep: waking up")
+                _LOGGER.debug("VD1: port shut, waking up")
                 self._mark(12, 28, 3.0, "asking the cloud to wake the peephole")
                 await self._waker()
                 self._mark(
                     28, 68, WAKE_EXPECTED, "waiting for the peephole to open its port"
                 )
                 await self._await_port()
-            else:
-                # Cloud says online but the port is shut: let the connection
-                # retries below sort it out rather than spend a wake-up.
-                self._mark(12, 68, 1.0)
         except BaseException:
             # Giving up here must not leave the cloud call running with
             # nobody to collect its result.
